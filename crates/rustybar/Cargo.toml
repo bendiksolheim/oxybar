@@ -1,0 +1,13 @@
+[package]
+name = "rustybar"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rustybar-core = { version = "0.1.0", path = "../rustybar-core" }
+rustybar-macos = { version = "0.1.0", path = "../rustybar-macos" }
+
+[lints]
+workspace = true
