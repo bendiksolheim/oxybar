@@ -13,7 +13,6 @@ pub const USAGE: &str = "\
 usage:
   rustybar [--config <file>]           run the bar
   rustybar trigger <event> [KEY=VALUE]...   fire an event
-  rustybar query [bar|items|displays|events|<item>]
   rustybar reload                      reload the config file
   rustybar exit                        stop the bar
   rustybar --help | --version";
@@ -46,23 +45,16 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
         ["trigger", event, ..] => {
             Ok(Cli::Client(Request::Trigger { event: (*event).to_owned(), env: pairs(&args[2..])? }))
         }
-        ["query"] => Ok(Cli::Client(Request::Query { what: None })),
-        ["query", what] => Ok(Cli::Client(Request::Query { what: Some((*what).to_owned()) })),
         ["reload"] => Ok(Cli::Client(Request::Reload)),
         ["exit"] => Ok(Cli::Client(Request::Exit)),
         _ => Err(format!("invalid arguments: {}\n{USAGE}", args.join(" "))),
     }
 }
 
-/// Sends `request` to the bar at `socket`, printing the reply. Returns the exit code.
-pub fn run_client(socket: &Path, request: &Request, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+/// Sends `request` to the bar at `socket`, reporting any error. Returns the exit code.
+pub fn run_client(socket: &Path, request: &Request, err: &mut dyn Write) -> i32 {
     match ipc::send(socket, request) {
-        Ok(r) if r.ok => {
-            if let Some(data) = r.data {
-                let _ = writeln!(out, "{}", serde_json::to_string_pretty(&data).unwrap_or_default());
-            }
-            0
-        }
+        Ok(r) if r.ok => 0,
         Ok(r) => {
             let _ = writeln!(err, "rustybar: {}", r.error.unwrap_or_default());
             1
@@ -100,8 +92,7 @@ mod tests {
                 env: BTreeMap::from([("A".into(), json!("1")), ("B".into(), json!("x"))])
             }))
         );
-        assert_eq!(parse(&args("query")), Ok(Cli::Client(Request::Query { what: None })));
-        assert_eq!(parse(&args("query bar")), Ok(Cli::Client(Request::Query { what: Some("bar".into()) })));
+        assert!(parse(&args("query bar")).unwrap_err().starts_with("invalid arguments: query bar"));
         assert_eq!(parse(&args("reload")), Ok(Cli::Client(Request::Reload)));
         assert_eq!(parse(&args("exit")), Ok(Cli::Client(Request::Exit)));
         assert!(parse(&args("set clock width=1")).unwrap_err().starts_with("invalid arguments: set clock"));
@@ -124,18 +115,16 @@ mod tests {
     #[test]
     fn client_output_and_exit_codes() {
         let run = |path: &Path| {
-            let (mut out, mut err) = (Vec::new(), Vec::new());
-            let code = run_client(path, &Request::Reload, &mut out, &mut err);
-            (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+            let mut err = Vec::new();
+            let code = run_client(path, &Request::Reload, &mut err);
+            (code, String::from_utf8(err).unwrap())
         };
-        let p = serve_once("data", Response::ok(Some(json!({"a": 1}))));
-        assert_eq!(run(&p), (0, "{\n  \"a\": 1\n}\n".into(), String::new()));
-        let p = serve_once("nodata", Response::ok(None));
-        assert_eq!(run(&p), (0, String::new(), String::new()));
+        let p = serve_once("ok", Response::ok());
+        assert_eq!(run(&p), (0, String::new()));
         let p = serve_once("err", Response::error("boom"));
-        assert_eq!(run(&p), (1, String::new(), "rustybar: boom\n".into()));
+        assert_eq!(run(&p), (1, "rustybar: boom\n".into()));
         let missing = std::env::temp_dir().join("rb-cli-missing.sock");
-        let (code, _, err) = run(&missing);
+        let (code, err) = run(&missing);
         assert_eq!(code, 1);
         assert!(err.starts_with("rustybar: could not reach the bar at"));
     }

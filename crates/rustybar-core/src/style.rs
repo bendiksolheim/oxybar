@@ -1,11 +1,9 @@
 //! Style properties for the bar, items, texts, backgrounds and popups.
 
-use serde::Serialize;
-
 use crate::value::{Color, Leaf, Prop, PropError, Value, invalid, join};
 use crate::{props, string_enum};
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Font {
     pub family: String,
     pub style: String,
@@ -68,7 +66,7 @@ impl Prop for Font {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Background {
     pub drawing: bool,
     pub color: Color,
@@ -81,7 +79,7 @@ pub struct Background {
 }
 props!(Background { drawing, color, border_color, border_width, corner_radius, height, y_offset });
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Text {
     pub drawing: bool,
     pub string: String,
@@ -114,8 +112,7 @@ impl Default for Text {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Align {
     #[default]
     Left,
@@ -135,7 +132,7 @@ impl Align {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Position {
     Left,
     #[default]
@@ -180,7 +177,7 @@ impl Leaf for Position {
 }
 
 /// Which displays something is shown on. Display numbers are 1-based arrangement indices.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum DisplaySel {
     #[default]
     All,
@@ -230,7 +227,7 @@ impl Leaf for DisplaySel {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PopupStyle {
     pub drawing: bool,
     pub horizontal: bool,
@@ -259,7 +256,7 @@ impl Default for PopupStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ItemStyle {
     pub drawing: bool,
     pub position: Position,
@@ -313,8 +310,7 @@ impl Default for ItemStyle {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BarPosition {
     #[default]
     Top,
@@ -322,8 +318,7 @@ pub enum BarPosition {
 }
 string_enum!(BarPosition { Top = "top", Bottom = "bottom" });
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Topmost {
     /// Below normal windows (SketchyBar's default).
     #[default]
@@ -346,7 +341,7 @@ impl Topmost {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BarStyle {
     pub hidden: bool,
     pub position: BarPosition,

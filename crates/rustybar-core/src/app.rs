@@ -297,37 +297,20 @@ impl<P: Platform> App<P> {
                 match env {
                     Ok(env) => {
                         self.runtime.world.borrow_mut().effects.push(Effect::Trigger { event, env });
-                        Response::ok(None)
+                        Response::ok()
                     }
                     Err(e) => Response::error(e),
                 }
             }
-            Request::Query { what } => self.query(what.as_deref()),
             Request::Reload => match self.reload(now) {
-                Ok(()) => Response::ok(None),
+                Ok(()) => Response::ok(),
                 Err(e) => Response::error(e),
             },
             Request::Exit => {
                 self.quit = true;
-                Response::ok(None)
+                Response::ok()
             }
         }
-    }
-
-    fn query(&self, what: Option<&str>) -> Response {
-        let w = self.runtime.world.borrow();
-        let data = match what.unwrap_or("bar") {
-            "bar" => serde_json::json!(w.model.bar),
-            "default" => serde_json::json!(w.model.defaults),
-            "items" => serde_json::json!(w.model.items.iter().map(|i| &i.name).collect::<Vec<_>>()),
-            "displays" => serde_json::json!(w.displays),
-            "events" => serde_json::json!(w.custom_events),
-            name => match w.model.item(name) {
-                Some(item) => serde_json::json!(item),
-                None => return Response::error(format!("no item named '{name}'")),
-            },
-        };
-        Response::ok(Some(data))
     }
 
     fn render(&mut self) {
@@ -444,7 +427,7 @@ mod tests {
         f.app.pump(10.5);
         assert!(f.app.platform.take().is_empty());
         let r = ipc(&mut f.app, Request::Trigger { event: "tick".into(), env: BTreeMap::new() });
-        assert_eq!(r, Response::ok(None));
+        assert_eq!(r, Response::ok());
         assert_eq!(layer_keys(&f.app.platform.take()), ["item:clock"]);
     }
 
@@ -497,7 +480,7 @@ mod tests {
         assert!(r.error.unwrap().starts_with("config error:"));
 
         std::fs::write(&path, bar("c")).unwrap();
-        assert_eq!(ipc(&mut f.app, Request::Reload), Response::ok(None));
+        assert_eq!(ipc(&mut f.app, Request::Reload), Response::ok());
         std::fs::remove_file(&path).unwrap();
         assert!(f.app.reload(0.0).unwrap_err().starts_with("cannot read"));
     }
@@ -530,20 +513,11 @@ mod tests {
             event: "custom".into(),
             env: serde_json::from_value(env).unwrap(),
         };
-        assert_eq!(ipc(&mut f.app, trig(serde_json::json!({"app": "x"}))), Response::ok(None));
+        assert_eq!(ipc(&mut f.app, trig(serde_json::json!({"app": "x"}))), Response::ok());
         assert_eq!(seen(&f.app), ["custom app=x"]);
         assert!(!ipc(&mut f.app, trig(serde_json::json!({"app": [1]}))).ok);
 
-        let query = |what: Option<&str>| Request::Query { what: what.map(Into::into) };
-        assert_eq!(ipc(&mut f.app, query(None)).data.unwrap()["height"], 40.0);
-        assert!(ipc(&mut f.app, query(Some("default"))).data.unwrap().is_object());
-        assert_eq!(ipc(&mut f.app, query(Some("items"))).data.unwrap(), serde_json::json!(["a"]));
-        assert_eq!(ipc(&mut f.app, query(Some("displays"))).data.unwrap()[0]["id"], 1);
-        assert_eq!(ipc(&mut f.app, query(Some("events"))).data.unwrap(), serde_json::json!({"custom": null}));
-        assert_eq!(ipc(&mut f.app, query(Some("a"))).data.unwrap()["name"], "a");
-        assert_eq!(ipc(&mut f.app, query(Some("zz"))).error.unwrap(), "no item named 'zz'");
-
-        assert_eq!(ipc(&mut f.app, Request::Exit), Response::ok(None));
+        assert_eq!(ipc(&mut f.app, Request::Exit), Response::ok());
         assert!(f.app.should_quit());
     }
 

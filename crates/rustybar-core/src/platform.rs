@@ -3,13 +3,11 @@
 //! `rustybar-macos` implements [`Platform`]; tests use a fake. Everything crossing this
 //! boundary is plain data, so the platform side needs no logic of its own.
 
-use serde::Serialize;
-
 use crate::geometry::Rect;
 use crate::style::Font;
 use crate::value::Color;
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Display {
     pub id: u32,
     /// 1-based position in the display arrangement.
@@ -36,13 +34,13 @@ pub struct TextMetrics {
     pub descent: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum WindowKey {
     Bar { display: u32 },
     Popup { display: u32, host: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DrawOp {
     /// A rounded rectangle, filled and/or stroked.
     Rect { rect: Rect, radius: f64, fill: Color, border: Color, border_width: f64 },

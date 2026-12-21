@@ -15,7 +15,7 @@ fn main() -> ExitCode {
         Ok(Cli::Version) => println!("{name} {}", env!("CARGO_PKG_VERSION")),
         Ok(Cli::Client(request)) => {
             let socket = config::socket_path(&name, &env);
-            let code = cli::run_client(&socket, &request, &mut std::io::stdout(), &mut std::io::stderr());
+            let code = cli::run_client(&socket, &request, &mut std::io::stderr());
             return ExitCode::from(code as u8);
         }
         Ok(Cli::Daemon { config }) => {

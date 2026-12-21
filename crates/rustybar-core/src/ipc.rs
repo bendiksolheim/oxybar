@@ -24,11 +24,6 @@ pub enum Request {
         #[serde(default)]
         env: BTreeMap<String, serde_json::Value>,
     },
-    /// Read state: `bar`, `items`, `displays`, `events` or an item name.
-    Query {
-        #[serde(default)]
-        what: Option<String>,
-    },
     Reload,
     Exit,
 }
@@ -37,18 +32,16 @@ pub enum Request {
 pub struct Response {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data: Option<serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
 impl Response {
-    pub fn ok(data: Option<serde_json::Value>) -> Self {
-        Response { ok: true, data, error: None }
+    pub fn ok() -> Self {
+        Response { ok: true, error: None }
     }
 
     pub fn error(msg: impl Into<String>) -> Self {
-        Response { ok: false, data: None, error: Some(msg.into()) }
+        Response { ok: false, error: Some(msg.into()) }
     }
 }
 
@@ -123,10 +116,8 @@ mod tests {
     fn request_json_shape() {
         let r: Request = serde_json::from_str(r#"{"cmd":"trigger","event":"x"}"#).unwrap();
         assert_eq!(r, Request::Trigger { event: "x".into(), env: BTreeMap::new() });
-        let q: Request = serde_json::from_str(r#"{"cmd":"query"}"#).unwrap();
-        assert_eq!(q, Request::Query { what: None });
         assert_eq!(serde_json::json!(Request::Reload).to_string(), r#"{"cmd":"reload"}"#);
-        assert_eq!(serde_json::json!(Response::ok(None)).to_string(), r#"{"ok":true}"#);
+        assert_eq!(serde_json::json!(Response::ok()).to_string(), r#"{"ok":true}"#);
         assert_eq!(serde_json::json!(Response::error("e")).to_string(), r#"{"error":"e","ok":false}"#);
     }
 
@@ -153,12 +144,12 @@ mod tests {
 
         let client = thread::spawn({
             let path = path.clone();
-            move || send(&path, &Request::Query { what: Some("bar".into()) }).unwrap()
+            move || send(&path, &Request::Reload).unwrap()
         });
         let Event::Ipc { request, reply } = rx.recv().unwrap() else { panic!("expected an IPC event") };
-        assert_eq!(request, Request::Query { what: Some("bar".into()) });
-        reply.send(Response::ok(Some(serde_json::json!(1)))).unwrap();
-        assert_eq!(client.join().unwrap(), Response::ok(Some(serde_json::json!(1))));
+        assert_eq!(request, Request::Reload);
+        reply.send(Response::ok()).unwrap();
+        assert_eq!(client.join().unwrap(), Response::ok());
 
         // Malformed requests get an error reply without reaching the loop.
         let stream = UnixStream::connect(&path).unwrap();

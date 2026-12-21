@@ -5,10 +5,8 @@
 
 use std::fmt;
 
-use serde::Serialize;
-
 /// A colour stored as `0xAARRGGBB`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Color(pub u32);
 
 impl Color {
@@ -49,8 +47,7 @@ impl Color {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Nil,
     Bool(bool),

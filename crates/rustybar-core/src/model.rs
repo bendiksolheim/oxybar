@@ -1,12 +1,9 @@
 //! The bar's data model: global bar style, the item template and the ordered item list.
 
-use serde::Serialize;
-
 use crate::style::{BarStyle, ItemStyle};
 use crate::value::{Prop, PropError, Value};
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ItemKind {
     Item,
     /// A background drawn behind a run of member items.
@@ -15,7 +12,7 @@ pub enum ItemKind {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub name: String,
     pub kind: ItemKind,
@@ -23,7 +20,7 @@ pub struct Item {
 }
 
 /// What a property path is applied to.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Target {
     Bar,
     Default,
@@ -55,7 +52,7 @@ impl From<PropError> for ModelError {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Model {
     pub bar: BarStyle,
     pub defaults: ItemStyle,

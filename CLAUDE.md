@@ -31,7 +31,7 @@ A macOS menu bar replacement in Rust, modelled on SketchyBar (see `NOTES-bar-arc
 - Private SkyLight windows, as SketchyBar uses, behind the `Platform` trait so an AppKit backend could be added later.
 - One window per bar, with each item as a CALayer, plus one window per open popup. Hover works with one tracking rect per item, and the core hit-tests the cursor position on every enter or exit event, because macOS 27 doesn't deliver mouse-moved events and enter/exit events don't say which rect fired.
 - Config and plugins are Lua (`mlua`, Lua 5.4, vendored). The config is `~/.config/<binary name>/init.lua` (or `$XDG_CONFIG_HOME`), hot-reloaded when its modification time changes. A broken config keeps the previous bar.
-- The CLI client is only for message passing and triggering events (`trigger`, `query`, `reload`, `exit`), over a Unix socket that carries one JSON line each way. It never changes the bar directly: outsiders `trigger` events and Lua handlers decide what changes. (A `set` command existed and was removed for this reason; don't add it or anything like it back.)
+- The CLI client is only for message passing and triggering events (`trigger`, `reload`, `exit`), over a Unix socket that carries one JSON line each way. It never changes the bar directly: outsiders `trigger` events and Lua handlers decide what changes. (A `set` command existed and was removed for this reason; don't add it or anything like it back. A read-only `query` command was also removed: Lua handlers read state directly.)
 - Animations come from the core's own tween engine, stepped at 60 Hz while active. Core Animation's own animations are disabled.
 - Scope for the first version: items, popups and brackets. Graphs, sliders and menu-bar aliases are deferred.
 
