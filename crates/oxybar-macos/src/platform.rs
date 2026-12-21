@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use objc2_foundation::MainThreadMarker;
-use rustybar_core::platform::{Display, Platform, TextMetrics, WindowChange, WindowKey};
-use rustybar_core::style::Font;
+use oxybar_core::platform::{Display, Platform, TextMetrics, WindowChange, WindowKey};
+use oxybar_core::style::Font;
 
 use crate::draw::{self, Fonts};
 use crate::sys::*;

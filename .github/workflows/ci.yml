@@ -19,9 +19,9 @@ jobs:
       - name: Tests with 100% line coverage
         run: >
           cargo llvm-cov --workspace
-          --exclude rustybar-macos --exclude rustybar
+          --exclude oxybar-macos --exclude oxybar
           --ignore-filename-regex 'src/main\.rs$'
           --fail-under-lines 100
           --show-missing-lines
       - name: Build the binary
-        run: cargo build --release -p rustybar
+        run: cargo build --release -p oxybar

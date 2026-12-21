@@ -132,7 +132,7 @@ impl Align {
     }
 }
 
-/// Where an item sits. Not a property: `rustybar.bar` decides it from the item's place in the tree.
+/// Where an item sits. Not a property: `oxybar.bar` decides it from the item's place in the tree.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Position {
     Left,
@@ -221,7 +221,7 @@ impl Default for PopupStyle {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemStyle {
     pub drawing: bool,
-    /// Set by `rustybar.bar`; not a property.
+    /// Set by `oxybar.bar`; not a property.
     pub position: Position,
     /// Fixed item width; `None` means computed from content.
     pub width: Option<f64>,

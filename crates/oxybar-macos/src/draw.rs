@@ -16,10 +16,10 @@ use objc2_core_text::{
     CTFont, CTFontDescriptor, CTLine, kCTFontAttributeName, kCTFontFamilyNameAttribute, kCTFontStyleNameAttribute,
     kCTForegroundColorFromContextAttributeName,
 };
-use rustybar_core::geometry::Rect;
-use rustybar_core::platform::{DrawOp, TextMetrics};
-use rustybar_core::style::Font;
-use rustybar_core::value::Color;
+use oxybar_core::geometry::Rect;
+use oxybar_core::platform::{DrawOp, TextMetrics};
+use oxybar_core::style::Font;
+use oxybar_core::value::Color;
 
 /// Caches CTFonts by their spec string.
 #[derive(Default)]

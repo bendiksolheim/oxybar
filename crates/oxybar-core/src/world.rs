@@ -10,7 +10,7 @@ use crate::value::Value;
 
 /// Writes a log line to stderr.
 pub fn log(msg: &str) {
-    eprintln!("rustybar: {msg}");
+    eprintln!("oxybar: {msg}");
 }
 
 #[derive(Debug, Clone)]
@@ -32,7 +32,7 @@ pub enum Effect {
         event: String,
         env: Vec<(String, Value)>,
     },
-    /// Reload the config (`rustybar.reload()`).
+    /// Reload the config (`oxybar.reload()`).
     Reload,
 }
 
@@ -43,13 +43,13 @@ pub struct World {
     pub timers: Timers<Function>,
     pub subscriptions: Vec<Subscription>,
     pub effects: Vec<Effect>,
-    /// Set while inside `rustybar.animate`.
+    /// Set while inside `oxybar.animate`.
     pub animation: Option<(Curve, f64)>,
     pub now: f64,
     pub displays: Vec<Display>,
     /// The model changed since the last render.
     pub dirty: bool,
-    /// `rustybar.bar` has run.
+    /// `oxybar.bar` has run.
     pub bar_built: bool,
 }
 

@@ -1,5 +1,5 @@
 -- Date and time, refreshed every ten seconds. Click to open Calendar.
-local rb = require("rustybar")
+local rb = require("oxybar")
 
 return function(opts)
   opts = opts or {}

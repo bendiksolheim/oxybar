@@ -1,5 +1,5 @@
 -- Battery percentage from `pmset`, coloured when low. Hidden on machines without a battery.
-local rb = require("rustybar")
+local rb = require("oxybar")
 local theme = require("theme")
 
 -- Parses `pmset -g batt` output into a percentage and whether it is charging.

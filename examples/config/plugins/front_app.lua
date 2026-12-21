@@ -1,5 +1,5 @@
 -- The name of the frontmost application.
-local rb = require("rustybar")
+local rb = require("oxybar")
 local theme = require("theme")
 
 return function(opts)

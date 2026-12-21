@@ -17,8 +17,8 @@ use objc2_core_graphics::{CGDisplayChangeSummaryFlags, CGDisplayRegisterReconfig
 use objc2_foundation::{
     NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSOperationQueue, NSString,
 };
-use rustybar_core::event::{Event, EventSender, MouseButton, MouseEvent, MouseKind, PlatformEvent};
-use rustybar_core::geometry::Point;
+use oxybar_core::event::{Event, EventSender, MouseButton, MouseEvent, MouseKind, PlatformEvent};
+use oxybar_core::geometry::Point;
 
 use crate::sys::*;
 

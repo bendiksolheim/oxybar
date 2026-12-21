@@ -8,8 +8,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CGPoint, CGRect, CGSize};
 use objc2_quartz_core::{CALayer, CATransaction};
-use rustybar_core::geometry::Rect;
-use rustybar_core::platform::{LayerChange, WindowProps};
+use oxybar_core::geometry::Rect;
+use oxybar_core::platform::{LayerChange, WindowProps};
 
 use crate::draw::{self, Fonts};
 use crate::sys::*;

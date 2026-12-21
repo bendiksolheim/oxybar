@@ -321,7 +321,7 @@ mod tests {
         m
     }
 
-    /// Positions by their SketchyBar names; `rustybar.bar` sets them in real use.
+    /// Positions by their SketchyBar names; `oxybar.bar` sets them in real use.
     fn position(v: &Value) -> Position {
         let Value::Str(s) = v else { panic!("position must be a string") };
         match s.as_str() {

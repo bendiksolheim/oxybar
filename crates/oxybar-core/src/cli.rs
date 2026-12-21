@@ -11,11 +11,11 @@ use crate::ipc::{self, Request};
 
 pub const USAGE: &str = "\
 usage:
-  rustybar [--config <file>]           run the bar
-  rustybar trigger <event> [KEY=VALUE]...   fire an event
-  rustybar reload                      reload the config file
-  rustybar exit                        stop the bar
-  rustybar --help | --version";
+  oxybar [--config <file>]           run the bar
+  oxybar trigger <event> [KEY=VALUE]...   fire an event
+  oxybar reload                      reload the config file
+  oxybar exit                        stop the bar
+  oxybar --help | --version";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cli {
@@ -56,11 +56,11 @@ pub fn run_client(socket: &Path, request: &Request, err: &mut dyn Write) -> i32 
     match ipc::send(socket, request) {
         Ok(r) if r.ok => 0,
         Ok(r) => {
-            let _ = writeln!(err, "rustybar: {}", r.error.unwrap_or_default());
+            let _ = writeln!(err, "oxybar: {}", r.error.unwrap_or_default());
             1
         }
         Err(e) => {
-            let _ = writeln!(err, "rustybar: could not reach the bar at {}: {e}", socket.display());
+            let _ = writeln!(err, "oxybar: could not reach the bar at {}: {e}", socket.display());
             1
         }
     }
@@ -121,10 +121,10 @@ mod tests {
         let p = serve_once("ok", Response::ok());
         assert_eq!(run(&p), (0, String::new()));
         let p = serve_once("err", Response::error("boom"));
-        assert_eq!(run(&p), (1, "rustybar: boom\n".into()));
+        assert_eq!(run(&p), (1, "oxybar: boom\n".into()));
         let missing = std::env::temp_dir().join("rb-cli-missing.sock");
         let (code, err) = run(&missing);
         assert_eq!(code, 1);
-        assert!(err.starts_with("rustybar: could not reach the bar at"));
+        assert!(err.starts_with("oxybar: could not reach the bar at"));
     }
 }

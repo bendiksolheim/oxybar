@@ -23,7 +23,7 @@ use crate::world::{Effect, log};
 pub const FRAME_INTERVAL: f64 = 1.0 / 60.0;
 /// How often the config file is checked for edits.
 pub const RELOAD_INTERVAL: f64 = 1.0;
-/// Runs `rustybar.exec` commands.
+/// Runs `oxybar.exec` commands.
 const SHELL: &str = "/bin/sh";
 /// Limit on effect rounds per pump, so triggers that trigger each other cannot hang the bar.
 const MAX_EFFECT_ROUNDS: usize = 64;
@@ -349,7 +349,7 @@ mod tests {
 
     /// A config with one bar item.
     fn bar(name: &str) -> String {
-        format!("rustybar.bar {{ left = {{ rustybar.widget {{ name = '{name}' }} }} }}")
+        format!("oxybar.bar {{ left = {{ oxybar.widget {{ name = '{name}' }} }} }}")
     }
 
     fn seen(app: &App<FakePlatform>) -> Vec<String> {
@@ -403,8 +403,8 @@ mod tests {
         let mut f = fixture(
             "render",
             r#"
-            rustybar.bar { right = { rustybar.widget { name = "clock", label = { string = "12:00" } } } }
-            rustybar.subscribe("tick", function() rustybar.set("clock", { label = { string = "12:01" } }) end)
+            oxybar.bar { right = { oxybar.widget { name = "clock", label = { string = "12:00" } } } }
+            oxybar.subscribe("tick", function() oxybar.set("clock", { label = { string = "12:01" } }) end)
             "#,
         );
         assert_eq!(f.app.start(10.0), Some(11.0));
@@ -422,9 +422,9 @@ mod tests {
             "timers",
             r#"
             seen = {}
-            rustybar.every(1, function() table.insert(seen, "tick") end)
-            rustybar.exec("echo out; exit 2", function(out, status) table.insert(seen, out .. status) end)
-            rustybar.exec("true")
+            oxybar.every(1, function() table.insert(seen, "tick") end)
+            oxybar.exec("echo out; exit 2", function(out, status) table.insert(seen, out .. status) end)
+            oxybar.exec("true")
             "#,
         );
         f.app.start(0.0);
@@ -472,7 +472,7 @@ mod tests {
 
     #[test]
     fn lua_can_request_a_reload() {
-        let config = "rustybar.reload()\nrustybar.subscribe('again', function() rustybar.reload() end)";
+        let config = "oxybar.reload()\noxybar.subscribe('again', function() oxybar.reload() end)";
         let mut f = fixture("luareload", config);
         f.app.start(0.0);
         let first = std::rc::Rc::as_ptr(&f.app.runtime.world);
@@ -488,8 +488,8 @@ mod tests {
             "ipc",
             &format!(
                 "{RECORDER}
-                rustybar.bar {{ height = 40, left = {{ rustybar.widget {{ name = 'a' }} }} }}
-                rustybar.subscribe('custom', record)"
+                oxybar.bar {{ height = 40, left = {{ oxybar.widget {{ name = 'a' }} }} }}
+                oxybar.subscribe('custom', record)"
             ),
         );
         f.app.start(0.0);
@@ -506,10 +506,10 @@ mod tests {
         let config = format!(
             "{RECORDER}
             local function w(name, space)
-                return rustybar.widget {{ name = name, space = space, on = {{ space_change = function(_, env) record(env) end }} }}
+                return oxybar.widget {{ name = name, space = space, on = {{ space_change = function(_, env) record(env) end }} }}
             end
-            rustybar.bar {{ left = {{ w('s1', 1), w('s2', 2), w('plain') }} }}
-            rustybar.subscribe({{ 'display_change', 'front_app_switched', 'system_will_sleep', 'system_woke',
+            oxybar.bar {{ left = {{ w('s1', 1), w('s2', 2), w('plain') }} }}
+            oxybar.subscribe({{ 'display_change', 'front_app_switched', 'system_will_sleep', 'system_woke',
                 'volume_change', 'power_source_change', 'wifi_change', 'AppleThemeChanged' }}, record)"
         );
         let mut f = fixture("platform", &config);
@@ -549,7 +549,7 @@ mod tests {
 
     #[test]
     fn space_change_without_an_active_display() {
-        let mut f = fixture("nodisplay", &format!("{RECORDER}\nrustybar.subscribe('space_change', record)"));
+        let mut f = fixture("nodisplay", &format!("{RECORDER}\noxybar.subscribe('space_change', record)"));
         f.app.platform.displays[0].is_active = false;
         f.app.start(0.0);
         platform(&mut f.app, PlatformEvent::SpaceChanged);
@@ -562,12 +562,12 @@ mod tests {
             "{RECORDER}
             local function rec(_, env) record(env) end
             local function w(name)
-                return rustybar.widget {{ name = name, width = 50, on = {{
+                return oxybar.widget {{ name = name, width = 50, on = {{
                     ['mouse.entered'] = rec, ['mouse.exited'] = rec, ['mouse.scrolled'] = rec, ['mouse.clicked'] = rec,
                 }} }}
             end
-            rustybar.bar {{ height = 30, left = {{ w('a'), w('b'), rustybar.widget {{ name = 'hidden', width = 50 }} }} }}
-            rustybar.subscribe('hide', function() rustybar.set('bar', {{ hidden = true }}) end)"
+            oxybar.bar {{ height = 30, left = {{ w('a'), w('b'), oxybar.widget {{ name = 'hidden', width = 50 }} }} }}
+            oxybar.subscribe('hide', function() oxybar.set('bar', {{ hidden = true }}) end)"
         );
         let mut f = fixture("mouse", &config);
         f.app.start(0.0);
@@ -611,13 +611,13 @@ mod tests {
 
     #[test]
     fn animations_request_frames() {
-        let mut f = fixture("anim", r#"rustybar.bar { left = { rustybar.widget { name = "a", width = 0 } } }"#);
+        let mut f = fixture("anim", r#"oxybar.bar { left = { oxybar.widget { name = "a", width = 0 } } }"#);
         f.app.start(0.0);
         let r = ipc(&mut f.app, Request::Trigger { event: "go".into(), env: BTreeMap::new() });
         assert!(r.ok);
         f.app
             .runtime
-            .exec(r#"rustybar.animate({ duration = 1, curve = "linear" }, function() rustybar.set("a", { width = 100 }) end)"#, "t")
+            .exec(r#"oxybar.animate({ duration = 1, curve = "linear" }, function() oxybar.set("a", { width = 100 }) end)"#, "t")
             .unwrap();
         assert_eq!(f.app.pump(0.5), Some(0.5 + FRAME_INTERVAL));
         assert_eq!(
@@ -629,7 +629,7 @@ mod tests {
 
     #[test]
     fn runaway_triggers_are_cut_off() {
-        let mut f = fixture("loop", r#"rustybar.subscribe("ping", function() rustybar.trigger("ping") end)"#);
+        let mut f = fixture("loop", r#"oxybar.subscribe("ping", function() oxybar.trigger("ping") end)"#);
         f.app.start(0.0);
         assert!(ipc(&mut f.app, Request::Trigger { event: "ping".into(), env: BTreeMap::new() }).ok);
         assert!(f.app.runtime.world.borrow().effects.is_empty());

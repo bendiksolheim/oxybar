@@ -1,5 +1,5 @@
 -- An Apple logo that opens System Settings.
-local rb = require("rustybar")
+local rb = require("oxybar")
 
 return function(opts)
   opts = opts or {}

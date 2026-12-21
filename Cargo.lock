@@ -339,6 +339,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxybar"
+version = "0.1.0"
+dependencies = [
+ "oxybar-core",
+ "oxybar-macos",
+]
+
+[[package]]
+name = "oxybar-core"
+version = "0.1.0"
+dependencies = [
+ "mlua",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "oxybar-macos"
+version = "0.1.0"
+dependencies = [
+ "block2",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-text",
+ "objc2-foundation",
+ "objc2-quartz-core",
+ "oxybar-core",
+]
+
+[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -399,38 +431,6 @@ name = "rustc-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
-
-[[package]]
-name = "rustybar"
-version = "0.1.0"
-dependencies = [
- "rustybar-core",
- "rustybar-macos",
-]
-
-[[package]]
-name = "rustybar-core"
-version = "0.1.0"
-dependencies = [
- "mlua",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "rustybar-macos"
-version = "0.1.0"
-dependencies = [
- "block2",
- "objc2",
- "objc2-app-kit",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-core-text",
- "objc2-foundation",
- "objc2-quartz-core",
- "rustybar-core",
-]
 
 [[package]]
 name = "scopeguard"

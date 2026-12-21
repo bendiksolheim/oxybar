@@ -6,7 +6,7 @@ use crate::value::{Prop, PropError, Value};
 #[derive(Debug, Clone, PartialEq)]
 pub enum ItemKind {
     Item,
-    /// A `rustybar.group`: a background drawn behind its member items.
+    /// A `oxybar.group`: a background drawn behind its member items.
     Group {
         members: Vec<String>,
     },

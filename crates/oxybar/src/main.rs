@@ -3,8 +3,8 @@
 
 use std::process::ExitCode;
 
-use rustybar_core::cli::{self, Cli};
-use rustybar_core::config;
+use oxybar_core::cli::{self, Cli};
+use oxybar_core::config;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -20,7 +20,7 @@ fn main() -> ExitCode {
         }
         Ok(Cli::Daemon { config }) => {
             let config = config::find_config(&name, config.as_deref(), &env);
-            if let Err(e) = rustybar_macos::run(&name, config) {
+            if let Err(e) = oxybar_macos::run(&name, config) {
                 eprintln!("{name}: {e}");
                 return ExitCode::FAILURE;
             }

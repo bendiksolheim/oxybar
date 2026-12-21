@@ -1,5 +1,5 @@
-//! RustyBar's platform-independent core: the model, layout, Lua runtime, IPC and event loop.
-//! Everything here is covered by tests; macOS specifics live in `rustybar-macos`.
+//! OxyBar's platform-independent core: the model, layout, Lua runtime, IPC and event loop.
+//! Everything here is covered by tests; macOS specifics live in `oxybar-macos`.
 
 pub mod anim;
 pub mod app;

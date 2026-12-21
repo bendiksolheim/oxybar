@@ -1,6 +1,6 @@
 -- Wraps a widget so its background fades in while the mouse is over it.
 -- Usage in init.lua: hover(clock())
-local rb = require("rustybar")
+local rb = require("oxybar")
 local theme = require("theme")
 
 return function(widget)

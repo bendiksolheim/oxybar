@@ -1,7 +1,7 @@
 //! Raw declarations for the private SkyLight / CoreGraphics-server and Carbon APIs.
 //!
 //! Signatures follow SketchyBar's `misc/extern.h`. Everything here is `unsafe` and
-//! undocumented by Apple; keep wrappers thin and put logic in `rustybar-core`.
+//! undocumented by Apple; keep wrappers thin and put logic in `oxybar-core`.
 #![allow(non_snake_case, non_upper_case_globals, dead_code)]
 
 use std::ffi::c_void;

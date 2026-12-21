@@ -27,7 +27,7 @@ pub fn socket_path(name: &str, env: &dyn Fn(&str) -> Option<String>) -> PathBuf 
 pub fn bar_name(argv0: Option<&str>) -> String {
     argv0
         .and_then(|a| Path::new(a).file_name())
-        .map_or_else(|| "rustybar".to_owned(), |n| n.to_string_lossy().into_owned())
+        .map_or_else(|| "oxybar".to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
 /// The file's modification time, used to detect edits.
@@ -70,7 +70,7 @@ mod tests {
         assert_eq!(socket_path("rb", &env(&[("TMPDIR", "/t/"), ("USER", "me")])), PathBuf::from("/t/rb_me.sock"));
         assert_eq!(socket_path("rb", &env(&[])), PathBuf::from("/tmp/rb_user.sock"));
         assert_eq!(bar_name(Some("/usr/local/bin/mybar")), "mybar");
-        assert_eq!(bar_name(Some("/")), "rustybar");
-        assert_eq!(bar_name(None), "rustybar");
+        assert_eq!(bar_name(Some("/")), "oxybar");
+        assert_eq!(bar_name(None), "oxybar");
     }
 }

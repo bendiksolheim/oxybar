@@ -1,10 +1,10 @@
 //! The Lua configuration and plugin API.
 //!
-//! The config file is plain Lua. It gets a `rustybar` module (also `require("rustybar")`).
+//! The config file is plain Lua. It gets a `oxybar` module (also `require("oxybar")`).
 //! Plugins describe widgets; the config decides where they go:
 //!
 //! ```lua
-//! local rb = require("rustybar")
+//! local rb = require("oxybar")
 //! local clock = rb.widget {
 //!   name = "clock",
 //!   every = 10,
@@ -178,7 +178,7 @@ impl Runtime {
             "bar",
             lua.create_function(move |lua, t: Table| {
                 if std::mem::replace(&mut w.borrow_mut().bar_built, true) {
-                    return Err(mlua::Error::runtime("rustybar.bar can only be called once"));
+                    return Err(mlua::Error::runtime("oxybar.bar can only be called once"));
                 }
                 tree::build(lua, &w, tree::BarSpec::parse(&t)?)
             }),
@@ -314,8 +314,8 @@ impl Runtime {
         }
 
         let loaded: Table = lua.globals().get::<Table>("package")?.get("loaded")?;
-        loaded.set("rustybar", &rb)?;
-        lua.globals().set("rustybar", rb)?;
+        loaded.set("oxybar", &rb)?;
+        lua.globals().set("oxybar", rb)?;
         Ok(())
     }
 
@@ -381,7 +381,7 @@ mod tests {
         let rt = rt();
         rt.exec(
             r#"
-            local rb = require("rustybar")
+            local rb = require("oxybar")
             rb.bar { left = {
                 rb.widget {
                     name = "a",
@@ -413,27 +413,27 @@ mod tests {
     fn api_errors() {
         let rt = rt();
         rt.exec(
-            r#"rustybar.bar { left = { rustybar.widget { name = "a", setup = function(self) handle = self end } } }"#,
+            r#"oxybar.bar { left = { oxybar.widget { name = "a", setup = function(self) handle = self end } } }"#,
             "t",
         )
         .unwrap();
-        assert!(err(&rt, r#"rustybar.set("a", { nope = 1 })"#).contains("unknown property 'nope'"));
-        assert!(err(&rt, r#"rustybar.set("a", { position = "left" })"#).contains("'position' is decided by"));
-        assert!(err(&rt, r#"rustybar.set("a", { popup = { drawing = true } })"#).contains("popups are not supported"));
-        assert!(err(&rt, r#"rustybar.set("default", { width = 1 })"#).contains("no item named 'default'"));
-        assert!(err(&rt, r#"rustybar.get("a", "nope")"#).contains("unknown property"));
+        assert!(err(&rt, r#"oxybar.set("a", { nope = 1 })"#).contains("unknown property 'nope'"));
+        assert!(err(&rt, r#"oxybar.set("a", { position = "left" })"#).contains("'position' is decided by"));
+        assert!(err(&rt, r#"oxybar.set("a", { popup = { drawing = true } })"#).contains("popups are not supported"));
+        assert!(err(&rt, r#"oxybar.set("default", { width = 1 })"#).contains("no item named 'default'"));
+        assert!(err(&rt, r#"oxybar.get("a", "nope")"#).contains("unknown property"));
         assert!(err(&rt, r#"handle:get("nope")"#).contains("unknown property"));
-        assert!(err(&rt, r#"rustybar.set("a", { [1] = 2 })"#).contains("property names must be strings, got integer"));
+        assert!(err(&rt, r#"oxybar.set("a", { [1] = 2 })"#).contains("property names must be strings, got integer"));
         assert!(
-            err(&rt, r#"rustybar.set("a", { width = print })"#).contains("'width': unsupported value of type function")
+            err(&rt, r#"oxybar.set("a", { width = print })"#).contains("'width': unsupported value of type function")
         );
-        assert!(err(&rt, r#"rustybar.subscribe(1, function() end)"#).contains("expected event name(s), got integer"));
+        assert!(err(&rt, r#"oxybar.subscribe(1, function() end)"#).contains("expected event name(s), got integer"));
         assert!(
-            err(&rt, r#"rustybar.animate({ curve = "wobble" }, function() end)"#).contains("invalid value for 'curve'")
+            err(&rt, r#"oxybar.animate({ curve = "wobble" }, function() end)"#).contains("invalid value for 'curve'")
         );
-        assert!(err(&rt, r#"rustybar.bar {}"#).contains("rustybar.bar can only be called once"));
+        assert!(err(&rt, r#"oxybar.bar {}"#).contains("oxybar.bar can only be called once"));
         for removed in ["add", "default", "bracket", "item", "remove", "add_event"] {
-            assert!(err(&rt, &format!("rustybar.{removed}('x')")).contains("attempt to call a nil value"));
+            assert!(err(&rt, &format!("oxybar.{removed}('x')")).contains("attempt to call a nil value"));
         }
     }
 
@@ -463,7 +463,7 @@ mod tests {
         rt.exec(
             r#"
             seen = {}
-            rustybar.bar { left = { rustybar.widget {
+            oxybar.bar { left = { oxybar.widget {
                 name = "a",
                 on = {
                     space_change = function(self, env) table.insert(seen, env.event .. ":" .. env.item .. ":" .. tostring(env.extra)) end,
@@ -471,8 +471,8 @@ mod tests {
                     ["mouse.clicked"] = function(self, env) table.insert(seen, "click:" .. env.button .. ":" .. self.name) end,
                 },
             } } }
-            rustybar.subscribe("space_change", function(env) table.insert(seen, "global:" .. tostring(env.item)) end)
-            rustybar.subscribe("boom", function() error("kaboom") end)
+            oxybar.subscribe("space_change", function(env) table.insert(seen, "global:" .. tostring(env.item)) end)
+            oxybar.subscribe("boom", function() error("kaboom") end)
             "#,
             "t",
         )
@@ -493,15 +493,15 @@ mod tests {
         rt.world.borrow_mut().now = 100.0;
         rt.exec(
             r#"
-            local id = rustybar.every(5, function() end)
-            rustybar.after(1, function() end)
-            assert(rustybar.cancel(id) == true)
-            assert(rustybar.cancel(id) == false)
-            rustybar.exec("echo hi")
-            rustybar.exec("echo hi", function(out, status) end)
-            rustybar.trigger("custom", { a = 1, b = "two" })
-            rustybar.trigger("bare")
-            rustybar.reload()
+            local id = oxybar.every(5, function() end)
+            oxybar.after(1, function() end)
+            assert(oxybar.cancel(id) == true)
+            assert(oxybar.cancel(id) == false)
+            oxybar.exec("echo hi")
+            oxybar.exec("echo hi", function(out, status) end)
+            oxybar.trigger("custom", { a = 1, b = "two" })
+            oxybar.trigger("bare")
+            oxybar.reload()
             "#,
             "t",
         )
@@ -520,13 +520,13 @@ mod tests {
         let rt = rt();
         rt.exec(
             r#"
-            rustybar.bar { left = { rustybar.widget { name = "a", width = 0, setup = function(self) a = self end } } }
-            rustybar.animate({ curve = "linear", duration = 2 }, function()
+            oxybar.bar { left = { oxybar.widget { name = "a", width = 0, setup = function(self) a = self end } } }
+            oxybar.animate({ curve = "linear", duration = 2 }, function()
                 a:set { width = 100, label = { string = "now" } }
             end)
-            rustybar.animate({}, function() a:set { y_offset = 4 } end)
+            oxybar.animate({}, function() a:set { y_offset = 4 } end)
             a:set { padding_left = 1 }
-            local ok = pcall(rustybar.animate, {}, function() error("inside") end)
+            local ok = pcall(oxybar.animate, {}, function() error("inside") end)
             assert(not ok)
             a:set { padding_right = 2 }
             "#,
@@ -546,18 +546,18 @@ mod tests {
 
     #[test]
     fn displays_log_and_package_path() {
-        let dir = std::env::temp_dir().join(format!("rustybar-lua-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("oxybar-lua-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("plugins")).unwrap();
         std::fs::write(dir.join("plugins/hello.lua"), "return { greet = function() return 'hi' end }").unwrap();
         let rt = Runtime::new(Some(&dir)).unwrap();
         rt.world.borrow_mut().displays = vec![display(4, 1, 0.0)];
         rt.exec(
             r#"
-            local d = rustybar.displays()
+            local d = oxybar.displays()
             assert(#d == 1 and d[1].id == 4 and d[1].main == true and d[1].width == 1000)
             assert(require("plugins.hello").greet() == "hi")
-            assert(rustybar.config_dir ~= nil)
-            rustybar.log("hello", 1, nil, {}, true)
+            assert(oxybar.config_dir ~= nil)
+            oxybar.log("hello", 1, nil, {}, true)
             "#,
             "t",
         )

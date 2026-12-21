@@ -12,9 +12,9 @@ use objc2_core_foundation::{
     kCFRunLoopCommonModes,
 };
 use objc2_foundation::MainThreadMarker;
-use rustybar_core::app::App;
-use rustybar_core::config::socket_path;
-use rustybar_core::ipc;
+use oxybar_core::app::App;
+use oxybar_core::config::socket_path;
+use oxybar_core::ipc;
 
 use crate::platform::MacPlatform;
 use crate::sys::*;
@@ -70,7 +70,7 @@ impl Wake {
 }
 
 pub fn run(name: &str, config: Option<PathBuf>) -> Result<(), String> {
-    let mtm = MainThreadMarker::new().ok_or("rustybar must run on the main thread")?;
+    let mtm = MainThreadMarker::new().ok_or("oxybar must run on the main thread")?;
     let env = |k: &str| std::env::var(k).ok();
     let socket = socket_path(name, &env);
     let listener = ipc::bind(&socket).map_err(|e| e.to_string())?;

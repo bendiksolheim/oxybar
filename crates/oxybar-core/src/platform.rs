@@ -1,6 +1,6 @@
 //! The boundary between the testable core and the operating system.
 //!
-//! `rustybar-macos` implements [`Platform`]; tests use a fake. Everything crossing this
+//! `oxybar-macos` implements [`Platform`]; tests use a fake. Everything crossing this
 //! boundary is plain data, so the platform side needs no logic of its own.
 
 use crate::geometry::Rect;

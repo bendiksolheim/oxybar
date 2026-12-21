@@ -1,7 +1,7 @@
-//! The declarative half of the Lua API: `rustybar.widget`, `rustybar.extend`, `rustybar.group`
-//! and `rustybar.bar`, which turns a tree of widgets and groups into the flat item list.
+//! The declarative half of the Lua API: `oxybar.widget`, `oxybar.extend`, `oxybar.group`
+//! and `oxybar.bar`, which turns a tree of widgets and groups into the flat item list.
 //!
-//! A widget is an inert description. Nothing exists until `rustybar.bar` places it: then the
+//! A widget is an inert description. Nothing exists until `oxybar.bar` places it: then the
 //! item is created, styled (bar `style`, then group `style`s from the outside in, then the
 //! widget's own properties) and its behaviour (`on`, `update`, `every`, `update_on`, `setup`)
 //! is wired up.
@@ -28,7 +28,7 @@ fn context(at: &str, e: mlua::Error) -> mlua::Error {
 /// Property paths Lua may not set: placement comes from the tree, and popups are not in the Lua API.
 pub fn check_path(path: &str) -> mlua::Result<()> {
     if path == "position" {
-        return Err(runtime("'position' is decided by where the widget is placed in rustybar.bar"));
+        return Err(runtime("'position' is decided by where the widget is placed in oxybar.bar"));
     }
     if path == "popup" || path.starts_with("popup.") {
         return Err(runtime(format!("'{path}': popups are not supported in the Lua API")));
@@ -120,7 +120,7 @@ impl Widget {
                     handlers.sort_by(|a, b| a.0.cmp(&b.0));
                     w.on.extend(handlers);
                 }
-                "style" => return Err(runtime("'style' is only allowed on rustybar.bar and rustybar.group")),
+                "style" => return Err(runtime("'style' is only allowed on oxybar.bar and oxybar.group")),
                 _ => item_prop(&key, &v, &mut w.props)?,
             }
         }
@@ -220,7 +220,7 @@ fn node(ud: &AnyUserData) -> Option<Node> {
     ud.borrow::<Group>().ok().map(|g| Node::Group(g.clone()))
 }
 
-/// The widget argument of `rustybar.extend`, or a partial given as a table.
+/// The widget argument of `oxybar.extend`, or a partial given as a table.
 pub fn widget_arg(value: &mlua::Value, what: &str) -> mlua::Result<Widget> {
     match value {
         mlua::Value::Table(t) => Widget::parse(t),
@@ -239,7 +239,7 @@ const REGIONS: [(&str, Position, bool); 5] = [
     ("notch_right", Position::CenterRight, false),
 ];
 
-/// What `rustybar.bar` was given, split into its parts.
+/// What `oxybar.bar` was given, split into its parts.
 #[derive(Default)]
 pub struct BarSpec {
     pub props: Props,
@@ -326,7 +326,7 @@ impl Plan {
     }
 }
 
-/// Creates the items of a parsed `rustybar.bar`, then runs `setup` and the first `update`s.
+/// Creates the items of a parsed `oxybar.bar`, then runs `setup` and the first `update`s.
 pub fn build(lua: &Lua, world: &Shared, spec: BarSpec) -> mlua::Result<()> {
     {
         let mut w = world.borrow_mut();
@@ -345,7 +345,7 @@ pub fn build(lua: &Lua, world: &Shared, spec: BarSpec) -> mlua::Result<()> {
     }
 
     // Groups first: outer groups come before inner ones, so they are drawn behind them.
-    // Only `rustybar.bar` creates items and it runs once, so the model is empty here.
+    // Only `oxybar.bar` creates items and it runs once, so the model is empty here.
     for g in &plan.groups {
         let mut w = world.borrow_mut();
         w.add_item(&g.name, ItemKind::Group { members: g.members.clone() }).expect("group names are unique");
@@ -460,7 +460,7 @@ mod tests {
         let rt = rt();
         rt.exec(
             r#"
-            local rb = require("rustybar")
+            local rb = require("oxybar")
             local w = function(name) return rb.widget { name = name } end
             rb.bar {
                 left = { w("l1"), { w("l2"), { w("l3") } } },
@@ -488,7 +488,7 @@ mod tests {
         let rt = rt();
         rt.exec(
             r#"
-            local rb = require("rustybar")
+            local rb = require("oxybar")
             rb.bar {
                 height = 30,
                 font = { },
@@ -538,7 +538,7 @@ mod tests {
         rt.world.borrow_mut().now = 10.0;
         rt.exec(
             r#"
-            local rb = require("rustybar")
+            local rb = require("oxybar")
             seen = {}
             local function log(tag) return function(self, env) table.insert(seen, tag .. ":" .. self.name .. ":" .. env.event) end end
             rb.bar { left = { rb.widget {
@@ -569,7 +569,7 @@ mod tests {
         let rt = rt();
         rt.exec(
             r#"
-            local rb = require("rustybar")
+            local rb = require("oxybar")
             seen = {}
             local base = rb.widget {
                 name = "base", width = 10, every = 5, label = { string = "x" },
@@ -607,7 +607,7 @@ mod tests {
             ("{ on = 1 }", "'on' must be a table of event handlers, got integer"),
             ("{ on = { [1] = print } }", "event names in 'on' must be strings"),
             ("{ on = { x = 1 } }", "'on.x' must be a function, got integer"),
-            ("{ style = {} }", "'style' is only allowed on rustybar.bar and rustybar.group"),
+            ("{ style = {} }", "'style' is only allowed on oxybar.bar and oxybar.group"),
             ("{ nope = 1 }", "unknown property 'nope'"),
             ("{ width = 'wide' }", "invalid value for 'width'"),
             ("{ position = 'left' }", "'position' is decided by"),
@@ -615,46 +615,46 @@ mod tests {
             ("{ label = { [1] = 2 } }", "property names must be strings, got integer"),
             ("{ [1] = 2 }", "property names must be strings, got integer"),
         ] {
-            let e = err(&format!("rustybar.widget {src}"));
+            let e = err(&format!("oxybar.widget {src}"));
             assert!(e.contains(expected), "{src}: {e}");
         }
-        assert!(err("rustybar.extend(1, {})").contains("the first argument must be a widget or a table, got integer"));
-        let e = err("rustybar.extend({}, rustybar.group {})");
+        assert!(err("oxybar.extend(1, {})").contains("the first argument must be a widget or a table, got integer"));
+        let e = err("oxybar.extend({}, oxybar.group {})");
         assert!(e.contains("the second argument must be a widget or a table, got userdata"), "{e}");
     }
 
     #[test]
     fn group_and_bar_errors() {
         for (src, expected) in [
-            ("rustybar.group { style = 1 }", "'style' must be a table, got integer"),
-            ("rustybar.group { style = { nope = 1 } }", "unknown property 'nope'"),
-            ("rustybar.group { 1 }", "expected a widget, group or list, got integer"),
-            ("rustybar.group { [5] = 1 }", "property names must be strings, got integer"),
-            ("rustybar.group { { a = 1 } }", "expected a widget, group or list, got a table with key 'a'"),
-            ("rustybar.group { print }", "got function"),
-            ("rustybar.bar { style = 1 }", "'style' must be a table, got integer"),
-            ("rustybar.bar { nope = 1 }", "unknown property 'nope'"),
-            ("rustybar.bar { [1] = 1 }", "property names must be strings"),
-            ("rustybar.bar { right = 'x' }", "right: expected a widget, group or list, got string"),
-            ("rustybar.bar { left = { rustybar.widget {} } }", "left[1]: widget has no name"),
+            ("oxybar.group { style = 1 }", "'style' must be a table, got integer"),
+            ("oxybar.group { style = { nope = 1 } }", "unknown property 'nope'"),
+            ("oxybar.group { 1 }", "expected a widget, group or list, got integer"),
+            ("oxybar.group { [5] = 1 }", "property names must be strings, got integer"),
+            ("oxybar.group { { a = 1 } }", "expected a widget, group or list, got a table with key 'a'"),
+            ("oxybar.group { print }", "got function"),
+            ("oxybar.bar { style = 1 }", "'style' must be a table, got integer"),
+            ("oxybar.bar { nope = 1 }", "unknown property 'nope'"),
+            ("oxybar.bar { [1] = 1 }", "property names must be strings"),
+            ("oxybar.bar { right = 'x' }", "right: expected a widget, group or list, got string"),
+            ("oxybar.bar { left = { oxybar.widget {} } }", "left[1]: widget has no name"),
             (
-                "rustybar.bar { left = { rustybar.group { rustybar.widget { name = 'x', every = 1 } } } }",
+                "oxybar.bar { left = { oxybar.group { oxybar.widget { name = 'x', every = 1 } } } }",
                 "left[1][1] \"x\": 'every' and 'update_on' need an 'update'",
             ),
             (
-                "rustybar.bar { left = { rustybar.widget { name = 'x', update_on = 'y' } } }",
+                "oxybar.bar { left = { oxybar.widget { name = 'x', update_on = 'y' } } }",
                 "'every' and 'update_on' need an 'update'",
             ),
             (
-                "rustybar.bar { left = { rustybar.widget { name = 'x' } }, right = { rustybar.widget { name = 'y' }, rustybar.widget { name = 'x' } } }",
+                "oxybar.bar { left = { oxybar.widget { name = 'x' } }, right = { oxybar.widget { name = 'y' }, oxybar.widget { name = 'x' } } }",
                 "right[2] \"x\": item 'x' already exists",
             ),
             (
-                "rustybar.bar { left = { rustybar.widget { name = 'x', setup = function() error('boom') end } } }",
+                "oxybar.bar { left = { oxybar.widget { name = 'x', setup = function() error('boom') end } } }",
                 "left[1] \"x\": setup: ",
             ),
             (
-                "rustybar.bar { left = { rustybar.widget { name = 'x', update = function() error('boom') end } } }",
+                "oxybar.bar { left = { oxybar.widget { name = 'x', update = function() error('boom') end } } }",
                 "left[1] \"x\": update: ",
             ),
         ] {
@@ -666,9 +666,9 @@ mod tests {
     #[test]
     fn foreign_userdata_is_rejected() {
         let rt = rt();
-        rt.exec("rustybar.bar { left = { rustybar.widget { name = 'a', setup = function(self) h = self end } } }", "t")
+        rt.exec("oxybar.bar { left = { oxybar.widget { name = 'a', setup = function(self) h = self end } } }", "t")
             .unwrap();
-        let e = rt.exec("rustybar.group { h }", "t").unwrap_err().to_string();
+        let e = rt.exec("oxybar.group { h }", "t").unwrap_err().to_string();
         assert!(e.contains("expected a widget, group or list, got userdata"), "{e}");
     }
 }

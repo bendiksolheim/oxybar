@@ -1,10 +1,10 @@
--- RustyBar example configuration.
--- Copy this folder to ~/.config/rustybar/ (or run with --config path/to/init.lua).
+-- OxyBar example configuration.
+-- Copy this folder to ~/.config/oxybar/ (or run with --config path/to/init.lua).
 -- The file is plain Lua and is reloaded automatically when it changes.
 --
 -- Plugins describe how a widget looks and behaves; this file decides where each one goes.
 
-local rb = require("rustybar")
+local rb = require("oxybar")
 local theme = require("theme")
 
 local apple = require("plugins.apple")
@@ -50,7 +50,7 @@ rb.bar {
   },
 }
 
--- Any event name works: other tools fire it with `rustybar trigger focus_mode STATE=on`.
+-- Any event name works: other tools fire it with `oxybar trigger focus_mode STATE=on`.
 -- Distributed notifications arrive as events under their own name too.
 rb.subscribe("focus_mode", function(env)
   rb.log("focus mode is now", env.STATE)

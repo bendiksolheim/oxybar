@@ -10,8 +10,8 @@ use objc2_core_graphics::{
     CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGGetActiveDisplayList, CGMainDisplayID,
 };
 use objc2_foundation::{MainThreadMarker, NSNumber, NSString};
-use rustybar_core::geometry::{Point, Rect};
-use rustybar_core::platform::Display;
+use oxybar_core::geometry::{Point, Rect};
+use oxybar_core::platform::Display;
 
 use crate::sys::*;
 

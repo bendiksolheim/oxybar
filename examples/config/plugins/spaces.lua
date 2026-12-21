@@ -1,6 +1,6 @@
 -- One item per Mission Control space, highlighting the visible one(s).
 -- Returns a list of widgets; wrap it in rb.group in init.lua to draw a background behind them.
-local rb = require("rustybar")
+local rb = require("oxybar")
 local theme = require("theme")
 
 -- macOS key codes for 1..9, used with ctrl to switch desktops

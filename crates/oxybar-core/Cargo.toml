@@ -1,5 +1,5 @@
 [package]
-name = "rustybar-core"
+name = "oxybar-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

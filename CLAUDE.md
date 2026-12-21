@@ -1,12 +1,12 @@
-# RustyBar
+# OxyBar
 
 A macOS menu bar replacement in Rust, modelled on SketchyBar (see `NOTES-bar-architecture.md`), configured with Lua.
 
 ## Rules
 
 - **100% line coverage is required.** CI fails below 100%. The only exemptions are:
-  - `crates/rustybar/src/main.rs`, which may only parse arguments and wire things together. Any logic belongs in `rustybar-core`.
-  - The `rustybar-macos` crate, which holds all FFI: private SkyLight and CAContext APIs, Objective-C, CoreGraphics, CoreText and Carbon. It can only run in a GUI session, so it is not unit-tested. **Keep it thin**: it converts OS events into `PlatformEvent`s and draws or applies what the core hands it. If you are writing a decision, a calculation or a data transformation there, move it into the core behind the `Platform` trait.
+  - `crates/oxybar/src/main.rs`, which may only parse arguments and wire things together. Any logic belongs in `oxybar-core`.
+  - The `oxybar-macos` crate, which holds all FFI: private SkyLight and CAContext APIs, Objective-C, CoreGraphics, CoreText and Carbon. It can only run in a GUI session, so it is not unit-tested. **Keep it thin**: it converts OS events into `PlatformEvent`s and draws or applies what the core hands it. If you are writing a decision, a calculation or a data transformation there, move it into the core behind the `Platform` trait.
 - Don't game coverage. Make code testable instead. An error branch that can never run should be restructured away (for example with `.expect` on an invariant, or by collecting results and applying `?` once), not hidden. Test-only `panic!` arms count as uncovered lines, so use one-line `let ... else { panic!() };`.
 - Everything in the core runs on one thread with no locks. Other threads (IPC, child processes) only post `Event`s through `EventSender`.
 - `cargo clippy --workspace --all-targets` must be clean (the workspace denies `clippy::all`), and `cargo fmt --all --check` must pass.
@@ -14,16 +14,16 @@ A macOS menu bar replacement in Rust, modelled on SketchyBar (see `NOTES-bar-arc
 
 ## Layout
 
-- `crates/rustybar-core`: everything testable.
+- `crates/oxybar-core`: everything testable.
   - `value`, `style`, `model`: the property system (dotted paths such as `label.background.color`), styles, and the item list.
   - `layout`: SketchyBar's five-cursor placement, popups and groups. Pure functions.
   - `scene`: layouts → windows, layers and `DrawOp`s, plus diffing against the previous frame.
   - `anim`, `timers`, `world`: the animator, timers and shared mutable state.
-  - `lua`: the Lua API (`require("rustybar")`). `lua/tree.rs` turns the declarative `rb.bar { ... }` tree of widgets and groups into the flat item list.
+  - `lua`: the Lua API (`require("oxybar")`). `lua/tree.rs` turns the declarative `rb.bar { ... }` tree of widgets and groups into the flat item list.
   - `app`: the event loop. The platform calls `App::pump(now)` and sleeps until the deadline it returns.
   - `ipc`, `cli`, `config`, `process`, `event`: the socket protocol, CLI client, file lookup, child processes and event types.
-- `crates/rustybar-macos`: the `Platform` implementation (`MacPlatform`), event sources and the Carbon run loop.
-- `crates/rustybar`: `main.rs` only. It is a separate package because cargo forbids the cycle core ← macos ← core-binary.
+- `crates/oxybar-macos`: the `Platform` implementation (`MacPlatform`), event sources and the Carbon run loop.
+- `crates/oxybar`: `main.rs` only. It is a separate package because cargo forbids the cycle core ← macos ← core-binary.
 - `examples/config`: a sample `init.lua` with plugins.
 
 ## Settled design decisions
@@ -40,7 +40,7 @@ A macOS menu bar replacement in Rust, modelled on SketchyBar (see `NOTES-bar-arc
 ```sh
 export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"   # rustup is keg-only on this machine
 cargo test --workspace
-cargo llvm-cov --workspace --exclude rustybar-macos --exclude rustybar --ignore-filename-regex 'src/main\.rs$' --fail-under-lines 100 --show-missing-lines
+cargo llvm-cov --workspace --exclude oxybar-macos --exclude oxybar --ignore-filename-regex 'src/main\.rs$' --fail-under-lines 100 --show-missing-lines
 cargo clippy --workspace --all-targets && cargo fmt --all --check
-cargo run -p rustybar -- --config examples/config/init.lua   # must run in a GUI session
+cargo run -p oxybar -- --config examples/config/init.lua   # must run in a GUI session
 ```
