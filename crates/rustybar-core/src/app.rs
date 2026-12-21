@@ -14,7 +14,6 @@ use crate::geometry::Rect;
 use crate::ipc::{Request, Response, json_to_value};
 use crate::layout::layout;
 use crate::lua::Runtime;
-use crate::model::Target;
 use crate::platform::Platform;
 use crate::scene::{WindowScene, build, diff};
 use crate::value::Value;
@@ -303,22 +302,6 @@ impl<P: Platform> App<P> {
                     Err(e) => Response::error(e),
                 }
             }
-            Request::Set { item, props } => {
-                let target = match item.as_str() {
-                    "bar" => Target::Bar,
-                    "default" => Target::Default,
-                    _ => Target::Item(item),
-                };
-                let mut w = self.runtime.world.borrow_mut();
-                for (path, json) in &props {
-                    let result = json_to_value(path, json)
-                        .and_then(|v| w.set_prop(&target, path, &v).map_err(|e| e.to_string()));
-                    if let Err(e) = result {
-                        return Response::error(e);
-                    }
-                }
-                Response::ok(None)
-            }
             Request::Query { what } => self.query(what.as_deref()),
             Request::Reload => match self.reload(now) {
                 Ok(()) => Response::ok(None),
@@ -370,6 +353,7 @@ mod tests {
     use super::*;
     use crate::event::MouseButton;
     use crate::geometry::Point;
+    use crate::model::Target;
     use crate::platform::{LayerChange, WindowChange};
     use crate::testutil::FakePlatform;
     use std::path::Path;
@@ -450,19 +434,16 @@ mod tests {
     fn renders_config_and_only_redraws_changes() {
         let mut f = fixture(
             "render",
-            r#"rustybar.bar { right = { rustybar.widget { name = "clock", label = { string = "12:00" } } } }"#,
+            r#"
+            rustybar.bar { right = { rustybar.widget { name = "clock", label = { string = "12:00" } } } }
+            rustybar.subscribe("tick", function() rustybar.set("clock", { label = { string = "12:01" } }) end)
+            "#,
         );
         assert_eq!(f.app.start(10.0), Some(11.0));
         assert_eq!(layer_keys(&f.app.platform.take()), ["bar", "item:clock"]);
         f.app.pump(10.5);
         assert!(f.app.platform.take().is_empty());
-        let r = ipc(
-            &mut f.app,
-            Request::Set {
-                item: "clock".into(),
-                props: BTreeMap::from([("label.string".into(), serde_json::json!("12:01"))]),
-            },
-        );
+        let r = ipc(&mut f.app, Request::Trigger { event: "tick".into(), env: BTreeMap::new() });
         assert_eq!(r, Response::ok(None));
         assert_eq!(layer_keys(&f.app.platform.take()), ["item:clock"]);
     }
@@ -537,7 +518,12 @@ mod tests {
     fn ipc_requests() {
         let mut f = fixture(
             "ipc",
-            &format!("{RECORDER}\n{}\nrustybar.add_event('custom')\nrustybar.subscribe('custom', record)", bar("a")),
+            &format!(
+                "{RECORDER}
+                rustybar.bar {{ height = 40, left = {{ rustybar.widget {{ name = 'a' }} }} }}
+                rustybar.add_event('custom')
+                rustybar.subscribe('custom', record)"
+            ),
         );
         f.app.start(0.0);
         let trig = |env: serde_json::Value| Request::Trigger {
@@ -548,18 +534,9 @@ mod tests {
         assert_eq!(seen(&f.app), ["custom app=x"]);
         assert!(!ipc(&mut f.app, trig(serde_json::json!({"app": [1]}))).ok);
 
-        let set = |item: &str, k: &str, v: serde_json::Value| Request::Set {
-            item: item.into(),
-            props: BTreeMap::from([(k.into(), v)]),
-        };
-        assert!(ipc(&mut f.app, set("bar", "height", serde_json::json!(40))).ok);
-        assert!(ipc(&mut f.app, set("default", "width", serde_json::json!(4))).ok);
-        assert_eq!(ipc(&mut f.app, set("a", "nope", serde_json::json!(1))).error.unwrap(), "unknown property 'nope'");
-        assert!(!ipc(&mut f.app, set("a", "width", serde_json::json!({}))).ok);
-
         let query = |what: Option<&str>| Request::Query { what: what.map(Into::into) };
         assert_eq!(ipc(&mut f.app, query(None)).data.unwrap()["height"], 40.0);
-        assert_eq!(ipc(&mut f.app, query(Some("default"))).data.unwrap()["width"], 4.0);
+        assert!(ipc(&mut f.app, query(Some("default"))).data.unwrap().is_object());
         assert_eq!(ipc(&mut f.app, query(Some("items"))).data.unwrap(), serde_json::json!(["a"]));
         assert_eq!(ipc(&mut f.app, query(Some("displays"))).data.unwrap()[0]["id"], 1);
         assert_eq!(ipc(&mut f.app, query(Some("events"))).data.unwrap(), serde_json::json!({"custom": null}));
@@ -636,7 +613,8 @@ mod tests {
                     ['mouse.entered'] = rec, ['mouse.exited'] = rec, ['mouse.scrolled'] = rec, ['mouse.clicked'] = rec,
                 }} }}
             end
-            rustybar.bar {{ height = 30, left = {{ w('a'), w('b'), rustybar.widget {{ name = 'hidden', width = 50 }} }} }}"
+            rustybar.bar {{ height = 30, left = {{ w('a'), w('b'), rustybar.widget {{ name = 'hidden', width = 50 }} }} }}
+            rustybar.subscribe('hide', function() rustybar.set('bar', {{ hidden = true }}) end)"
         );
         let mut f = fixture("mouse", &config);
         f.app.start(0.0);
@@ -672,10 +650,7 @@ mod tests {
             ]
         );
         // Hidden bars receive no clicks.
-        let r = ipc(
-            &mut f.app,
-            Request::Set { item: "bar".into(), props: BTreeMap::from([("hidden".into(), serde_json::json!(true))]) },
-        );
+        let r = ipc(&mut f.app, Request::Trigger { event: "hide".into(), env: BTreeMap::new() });
         assert!(r.ok);
         platform(&mut f.app, mouse(MouseKind::Clicked, 10.0));
         assert_eq!(seen(&f.app).len(), 6);

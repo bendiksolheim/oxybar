@@ -24,11 +24,6 @@ pub enum Request {
         #[serde(default)]
         env: BTreeMap<String, serde_json::Value>,
     },
-    /// Set properties on an item (or `bar` / `default`).
-    Set {
-        item: String,
-        props: BTreeMap<String, serde_json::Value>,
-    },
     /// Read state: `bar`, `items`, `displays`, `events` or an item name.
     Query {
         #[serde(default)]

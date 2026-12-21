@@ -13,7 +13,6 @@ pub const USAGE: &str = "\
 usage:
   rustybar [--config <file>]           run the bar
   rustybar trigger <event> [KEY=VALUE]...   fire an event
-  rustybar set <item> <key=value>...   set item properties (item may be 'bar' or 'default')
   rustybar query [bar|items|displays|events|<item>]
   rustybar reload                      reload the config file
   rustybar exit                        stop the bar
@@ -27,30 +26,11 @@ pub enum Cli {
     Version,
 }
 
-/// Parses `0xff00ff00`, numbers and booleans; anything else stays a string.
-pub fn parse_value(s: &str) -> serde_json::Value {
-    if let Some(hex) = s.strip_prefix("0x")
-        && let Ok(n) = u64::from_str_radix(hex, 16)
-    {
-        return serde_json::json!(n);
-    }
-    match s {
-        "true" => serde_json::json!(true),
-        "false" => serde_json::json!(false),
-        _ => s
-            .parse::<f64>()
-            .ok()
-            .filter(|n| n.is_finite())
-            .map_or_else(|| serde_json::json!(s), |n| serde_json::json!(n)),
-    }
-}
-
-fn pairs(args: &[String], raw: bool) -> Result<BTreeMap<String, serde_json::Value>, String> {
+/// Parses `KEY=VALUE` arguments. Values are always strings.
+fn pairs(args: &[String]) -> Result<BTreeMap<String, serde_json::Value>, String> {
     args.iter()
         .map(|a| match a.split_once('=') {
-            Some((k, v)) if !k.is_empty() => {
-                Ok((k.to_owned(), if raw { serde_json::json!(v) } else { parse_value(v) }))
-            }
+            Some((k, v)) if !k.is_empty() => Ok((k.to_owned(), serde_json::json!(v))),
             _ => Err(format!("expected KEY=VALUE, got '{a}'")),
         })
         .collect()
@@ -64,10 +44,7 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
         ["--help" | "-h" | "help"] => Ok(Cli::Help),
         ["--version" | "-v"] => Ok(Cli::Version),
         ["trigger", event, ..] => {
-            Ok(Cli::Client(Request::Trigger { event: (*event).to_owned(), env: pairs(&args[2..], true)? }))
-        }
-        ["set", item, _, ..] => {
-            Ok(Cli::Client(Request::Set { item: (*item).to_owned(), props: pairs(&args[2..], false)? }))
+            Ok(Cli::Client(Request::Trigger { event: (*event).to_owned(), env: pairs(&args[2..])? }))
         }
         ["query"] => Ok(Cli::Client(Request::Query { what: None })),
         ["query", what] => Ok(Cli::Client(Request::Query { what: Some((*what).to_owned()) })),
@@ -110,17 +87,6 @@ mod tests {
     }
 
     #[test]
-    fn values() {
-        assert_eq!(parse_value("0xff00ff00"), json!(0xff00ff00u64));
-        assert_eq!(parse_value("0xzz"), json!("0xzz"));
-        assert_eq!(parse_value("true"), json!(true));
-        assert_eq!(parse_value("false"), json!(false));
-        assert_eq!(parse_value("12.5"), json!(12.5));
-        assert_eq!(parse_value("inf"), json!("inf"));
-        assert_eq!(parse_value("hello"), json!("hello"));
-    }
-
-    #[test]
     fn commands() {
         assert_eq!(parse(&[]), Ok(Cli::Daemon { config: None }));
         assert_eq!(parse(&args("--config /a")), Ok(Cli::Daemon { config: Some("/a".into()) }));
@@ -134,19 +100,12 @@ mod tests {
                 env: BTreeMap::from([("A".into(), json!("1")), ("B".into(), json!("x"))])
             }))
         );
-        assert_eq!(
-            parse(&args("set clock label.string=12:00 width=40")),
-            Ok(Cli::Client(Request::Set {
-                item: "clock".into(),
-                props: BTreeMap::from([("label.string".into(), json!("12:00")), ("width".into(), json!(40.0))])
-            }))
-        );
         assert_eq!(parse(&args("query")), Ok(Cli::Client(Request::Query { what: None })));
         assert_eq!(parse(&args("query bar")), Ok(Cli::Client(Request::Query { what: Some("bar".into()) })));
         assert_eq!(parse(&args("reload")), Ok(Cli::Client(Request::Reload)));
         assert_eq!(parse(&args("exit")), Ok(Cli::Client(Request::Exit)));
-        assert!(parse(&args("set clock")).unwrap_err().starts_with("invalid arguments: set clock"));
-        assert_eq!(parse(&args("set clock nokey")), Err("expected KEY=VALUE, got 'nokey'".into()));
+        assert!(parse(&args("set clock width=1")).unwrap_err().starts_with("invalid arguments: set clock"));
+        assert_eq!(parse(&args("trigger e nokey")), Err("expected KEY=VALUE, got 'nokey'".into()));
         assert_eq!(parse(&args("trigger e =v")), Err("expected KEY=VALUE, got '=v'".into()));
     }
 
