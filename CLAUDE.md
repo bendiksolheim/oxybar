@@ -16,7 +16,7 @@ A macOS menu bar replacement in Rust, modelled on SketchyBar (see `NOTES-bar-arc
 
 - `crates/rustybar-core`: everything testable.
   - `value`, `style`, `model`: the property system (dotted paths such as `label.background.color`), styles, and the item list.
-  - `layout`: SketchyBar's five-cursor placement, popups and brackets. Pure functions.
+  - `layout`: SketchyBar's five-cursor placement, popups and groups. Pure functions.
   - `scene`: layouts → windows, layers and `DrawOp`s, plus diffing against the previous frame.
   - `anim`, `timers`, `world`: the animator, timers and shared mutable state.
   - `lua`: the Lua API (`require("rustybar")`). `lua/tree.rs` turns the declarative `rb.bar { ... }` tree of widgets and groups into the flat item list.
@@ -33,7 +33,7 @@ A macOS menu bar replacement in Rust, modelled on SketchyBar (see `NOTES-bar-arc
 - Config and plugins are Lua (`mlua`, Lua 5.4, vendored). The config is `~/.config/<binary name>/init.lua` (or `$XDG_CONFIG_HOME`), hot-reloaded when its modification time changes. A broken config keeps the previous bar.
 - The CLI client is only for message passing and triggering events (`trigger`, `reload`, `exit`), over a Unix socket that carries one JSON line each way. It never changes the bar directly: outsiders `trigger` events and Lua handlers decide what changes. (A `set` command existed and was removed for this reason; don't add it or anything like it back. A read-only `query` command was also removed: Lua handlers read state directly.)
 - Animations come from the core's own tween engine, stepped at 60 Hz while active. Core Animation's own animations are disabled.
-- Scope for the first version: items, popups and brackets. Graphs, sliders and menu-bar aliases are deferred.
+- Scope for the first version: items, groups and popups. Popups exist in the core but are kept out of the Lua API until it stabilizes; they will be added back. Graphs, sliders and menu-bar aliases are deferred.
 
 ## Commands
 

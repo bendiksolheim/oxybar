@@ -50,8 +50,8 @@ rb.bar {
   },
 }
 
--- A custom event other tools can fire: `rustybar trigger focus_mode STATE=on`
-rb.add_event("focus_mode")
+-- Any event name works: other tools fire it with `rustybar trigger focus_mode STATE=on`.
+-- Distributed notifications arrive as events under their own name too.
 rb.subscribe("focus_mode", function(env)
   rb.log("focus mode is now", env.STATE)
 end)

@@ -281,7 +281,7 @@ struct Leaf {
     widget: Widget,
 }
 
-struct Bracket {
+struct PlannedGroup {
     name: String,
     props: Props,
     members: Vec<String>,
@@ -290,7 +290,7 @@ struct Bracket {
 #[derive(Default)]
 struct Plan {
     leaves: Vec<Leaf>,
-    brackets: Vec<Bracket>,
+    groups: Vec<PlannedGroup>,
 }
 
 impl Plan {
@@ -311,13 +311,13 @@ impl Plan {
                     self.leaves.push(leaf);
                 }
                 Node::Group(g) => {
-                    let index = self.brackets.len();
+                    let index = self.groups.len();
                     let name = format!("group.{}", index + 1);
                     let props = g.props.clone();
-                    self.brackets.push(Bracket { name, props, members: Vec::new() });
+                    self.groups.push(PlannedGroup { name, props, members: Vec::new() });
                     let inner = [cascade.clone(), g.style.clone()].concat();
                     let members = self.walk(&g.children, &path, position, &inner)?;
-                    self.brackets[index].members = members.clone();
+                    self.groups[index].members = members.clone();
                     names.extend(members);
                 }
             }
@@ -344,13 +344,13 @@ pub fn build(lua: &Lua, world: &Shared, spec: BarSpec) -> mlua::Result<()> {
         regions.push((first..plan.leaves.len(), *reversed));
     }
 
-    // Brackets first: outer groups come before inner ones, so they are drawn behind them.
+    // Groups first: outer groups come before inner ones, so they are drawn behind them.
     // Only `rustybar.bar` creates items and it runs once, so the model is empty here.
-    for b in &plan.brackets {
+    for g in &plan.groups {
         let mut w = world.borrow_mut();
-        w.add_item(&b.name, ItemKind::Bracket { members: b.members.clone() }).expect("group names are unique");
-        let target = Target::Item(b.name.clone());
-        for (path, value) in &b.props {
+        w.add_item(&g.name, ItemKind::Group { members: g.members.clone() }).expect("group names are unique");
+        let target = Target::Item(g.name.clone());
+        for (path, value) in &g.props {
             w.set_prop(&target, path, value).expect("properties are checked when parsed");
         }
     }
@@ -484,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn styles_cascade_and_groups_become_brackets() {
+    fn styles_cascade_and_groups_become_items() {
         let rt = rt();
         rt.exec(
             r#"
@@ -521,9 +521,9 @@ mod tests {
         // A group's own look is not cascaded.
         assert!(!item("a").style.background.drawing);
         assert_eq!(item("group.1").style.background.color, Color(0xff0000aa));
-        assert_eq!(item("group.1").kind, ItemKind::Bracket { members: vec!["a".into(), "b".into()] });
-        assert_eq!(item("group.2").kind, ItemKind::Bracket { members: vec!["b".into()] });
-        assert_eq!(item("group.3").kind, ItemKind::Bracket { members: vec![] });
+        assert_eq!(item("group.1").kind, ItemKind::Group { members: vec!["a".into(), "b".into()] });
+        assert_eq!(item("group.2").kind, ItemKind::Group { members: vec!["b".into()] });
+        assert_eq!(item("group.3").kind, ItemKind::Group { members: vec![] });
         // Outer groups come first so they are drawn behind inner ones.
         assert_eq!(
             w.model.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>()[..3],
@@ -631,7 +631,7 @@ mod tests {
             ("rustybar.group { 1 }", "expected a widget, group or list, got integer"),
             ("rustybar.group { [5] = 1 }", "property names must be strings, got integer"),
             ("rustybar.group { { a = 1 } }", "expected a widget, group or list, got a table with key 'a'"),
-            ("rustybar.group { rustybar.item }", "got function"),
+            ("rustybar.group { print }", "got function"),
             ("rustybar.bar { style = 1 }", "'style' must be a table, got integer"),
             ("rustybar.bar { nope = 1 }", "unknown property 'nope'"),
             ("rustybar.bar { [1] = 1 }", "property names must be strings"),
@@ -666,8 +666,9 @@ mod tests {
     #[test]
     fn foreign_userdata_is_rejected() {
         let rt = rt();
-        rt.exec("rustybar.bar { left = { rustybar.widget { name = 'a' } } }", "t").unwrap();
-        let e = rt.exec("rustybar.group { rustybar.item('a') }", "t").unwrap_err().to_string();
+        rt.exec("rustybar.bar { left = { rustybar.widget { name = 'a', setup = function(self) h = self end } } }", "t")
+            .unwrap();
+        let e = rt.exec("rustybar.group { h }", "t").unwrap_err().to_string();
         assert!(e.contains("expected a widget, group or list, got userdata"), "{e}");
     }
 }

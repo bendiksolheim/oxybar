@@ -1,7 +1,5 @@
 //! Mutable state shared between the event loop and the Lua API.
 
-use std::collections::BTreeMap;
-
 use mlua::Function;
 
 use crate::anim::{Animator, Curve};
@@ -44,8 +42,6 @@ pub struct World {
     pub animator: Animator,
     pub timers: Timers<Function>,
     pub subscriptions: Vec<Subscription>,
-    /// Custom event names, mapped to the distributed notification that triggers them, if any.
-    pub custom_events: BTreeMap<String, Option<String>>,
     pub effects: Vec<Effect>,
     /// Set while inside `rustybar.animate`.
     pub animation: Option<(Curve, f64)>,
@@ -80,21 +76,12 @@ impl World {
         Ok(())
     }
 
-    pub fn remove_item(&mut self, name: &str) -> Result<(), ModelError> {
-        self.model.remove(name)?;
-        let target = Target::Item(name.to_owned());
-        self.animator.cancel_target(&target);
-        self.subscriptions.retain(|s| s.item.as_deref() != Some(name));
-        self.dirty = true;
-        Ok(())
-    }
-
     /// Advances animations to `now`.
     pub fn step_animations(&mut self, now: f64) {
         self.now = now;
         for (target, path, value) in self.animator.step(now) {
-            // The item may have been removed mid-animation; that is not an error.
-            let _ = self.model.set(&target, &path, &value);
+            // Items are never removed, and the value came from the same property.
+            self.model.set(&target, &path, &value).expect("animating a property that exists");
             self.dirty = true;
         }
     }
@@ -106,11 +93,6 @@ impl World {
             .filter(|s| s.event == event && (only_item.is_none() || s.item.as_deref() == only_item))
             .cloned()
             .collect()
-    }
-
-    /// The custom event triggered by a distributed notification.
-    pub fn event_for_notification(&self, notification: &str) -> Option<String> {
-        self.custom_events.iter().find(|(_, n)| n.as_deref() == Some(notification)).map(|(e, _)| e.clone())
     }
 }
 
@@ -163,23 +145,13 @@ mod tests {
     }
 
     #[test]
-    fn removing_an_item_mid_animation() {
+    fn duplicate_items() {
         let mut w = world();
-        w.animation = Some((Curve::Linear, 1.0));
-        w.set_prop(&a(), "y_offset", &Value::from(10.0)).unwrap();
-        w.animation = None;
-        w.model.remove("a").unwrap();
-        w.step_animations(0.5);
-        assert!(w.animator.is_active());
-        assert!(w.remove_item("a").is_err());
-        assert!(w.add_item("a", ItemKind::Item).is_ok());
         assert!(w.add_item("a", ItemKind::Item).is_err());
-        w.remove_item("a").unwrap();
-        assert!(!w.animator.is_active());
     }
 
     #[test]
-    fn subscriptions_and_notifications() {
+    fn subscriptions() {
         let lua = Lua::new();
         let f: Function = lua.load("return function() end").eval().unwrap();
         let mut w = world();
@@ -192,12 +164,6 @@ mod tests {
         assert_eq!(w.subscribers("x", None).len(), 2);
         assert_eq!(w.subscribers("x", Some("a")).len(), 1);
         assert_eq!(w.subscribers("y", Some("a")).len(), 0);
-        w.remove_item("a").unwrap();
-        assert_eq!(w.subscriptions.len(), 2);
-        w.custom_events.insert("plain".into(), None);
-        w.custom_events.insert("dark".into(), Some("AppleInterfaceThemeChangedNotification".into()));
-        assert_eq!(w.event_for_notification("AppleInterfaceThemeChangedNotification"), Some("dark".into()));
-        assert_eq!(w.event_for_notification("other"), None);
         log("test log line");
     }
 }

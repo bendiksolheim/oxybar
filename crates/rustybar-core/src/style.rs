@@ -132,58 +132,29 @@ impl Align {
     }
 }
 
+/// Where an item sits. Not a property: `rustybar.bar` decides it from the item's place in the tree.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Position {
     Left,
     #[default]
     Right,
     Center,
-    /// Left of the notch, growing leftward (`q` in SketchyBar).
+    /// Left of the notch, growing leftward (`notch_left` in Lua).
     CenterLeft,
-    /// Right of the notch, growing rightward (`e` in SketchyBar).
+    /// Right of the notch, growing rightward (`notch_right` in Lua).
     CenterRight,
     /// A child of another item's popup.
     Popup(String),
 }
 
-impl Leaf for Position {
-    fn from_value(_: &Self, path: &[&str], value: &Value) -> Result<Self, PropError> {
-        match value {
-            Value::Str(s) => match s.as_str() {
-                "left" => Ok(Position::Left),
-                "right" => Ok(Position::Right),
-                "center" => Ok(Position::Center),
-                "q" | "center_left" => Ok(Position::CenterLeft),
-                "e" | "center_right" => Ok(Position::CenterRight),
-                p => match p.strip_prefix("popup.") {
-                    Some(host) if !host.is_empty() => Ok(Position::Popup(host.to_owned())),
-                    _ => Err(invalid(path, "left|right|center|q|e|popup.<item>", value)),
-                },
-            },
-            _ => Err(invalid(path, "left|right|center|q|e|popup.<item>", value)),
-        }
-    }
-
-    fn to_value(&self) -> Value {
-        Value::Str(match self {
-            Position::Left => "left".into(),
-            Position::Right => "right".into(),
-            Position::Center => "center".into(),
-            Position::CenterLeft => "q".into(),
-            Position::CenterRight => "e".into(),
-            Position::Popup(host) => format!("popup.{host}"),
-        })
-    }
-}
-
-/// Which displays something is shown on. Display numbers are 1-based arrangement indices.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// Which displays something is shown on. A display number is a 1-based arrangement index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DisplaySel {
     #[default]
     All,
     Main,
     Active,
-    List(Vec<usize>),
+    Index(usize),
 }
 
 impl DisplaySel {
@@ -192,38 +163,29 @@ impl DisplaySel {
             DisplaySel::All => true,
             DisplaySel::Main => is_main,
             DisplaySel::Active => is_active,
-            DisplaySel::List(list) => list.contains(&arrangement),
+            DisplaySel::Index(n) => *n == arrangement,
         }
     }
 }
 
 impl Leaf for DisplaySel {
-    fn from_value(_: &Self, path: &[&str], value: &Value) -> Result<Self, PropError> {
-        let err = || invalid(path, "all|main|active|<n>[,<n>...]", value);
+    fn from_value(path: &[&str], value: &Value) -> Result<Self, PropError> {
         match value {
-            Value::Number(n) if *n >= 1.0 && n.fract() == 0.0 => Ok(DisplaySel::List(vec![*n as usize])),
-            Value::Str(s) => match s.as_str() {
-                "all" => Ok(DisplaySel::All),
-                "main" => Ok(DisplaySel::Main),
-                "active" => Ok(DisplaySel::Active),
-                list => list
-                    .split(',')
-                    .map(|p| p.trim().parse::<usize>().ok().filter(|n| *n >= 1))
-                    .collect::<Option<Vec<_>>>()
-                    .map(DisplaySel::List)
-                    .ok_or_else(err),
-            },
-            _ => Err(err()),
+            Value::Number(n) if *n >= 1.0 && n.fract() == 0.0 => Ok(DisplaySel::Index(*n as usize)),
+            Value::Str(s) if s == "all" => Ok(DisplaySel::All),
+            Value::Str(s) if s == "main" => Ok(DisplaySel::Main),
+            Value::Str(s) if s == "active" => Ok(DisplaySel::Active),
+            _ => Err(invalid(path, "all|main|active|<display number>", value)),
         }
     }
 
     fn to_value(&self) -> Value {
-        Value::Str(match self {
-            DisplaySel::All => "all".into(),
-            DisplaySel::Main => "main".into(),
-            DisplaySel::Active => "active".into(),
-            DisplaySel::List(l) => l.iter().map(usize::to_string).collect::<Vec<_>>().join(","),
-        })
+        match self {
+            DisplaySel::All => Value::from("all"),
+            DisplaySel::Main => Value::from("main"),
+            DisplaySel::Active => Value::from("active"),
+            DisplaySel::Index(n) => Value::Number(*n as f64),
+        }
     }
 }
 
@@ -259,6 +221,7 @@ impl Default for PopupStyle {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemStyle {
     pub drawing: bool,
+    /// Set by `rustybar.bar`; not a property.
     pub position: Position,
     /// Fixed item width; `None` means computed from content.
     pub width: Option<f64>,
@@ -276,7 +239,6 @@ pub struct ItemStyle {
 }
 props!(ItemStyle {
     drawing,
-    position,
     width,
     align,
     padding_left,
@@ -449,36 +411,11 @@ mod tests {
     }
 
     #[test]
-    fn positions() {
+    fn position_is_not_a_property() {
         let mut s = ItemStyle::default();
-        for (input, expected) in [
-            ("left", Position::Left),
-            ("right", Position::Right),
-            ("center", Position::Center),
-            ("q", Position::CenterLeft),
-            ("center_left", Position::CenterLeft),
-            ("e", Position::CenterRight),
-            ("center_right", Position::CenterRight),
-            ("popup.apple", Position::Popup("apple".into())),
-        ] {
-            s.set("position", &Value::from(input)).unwrap();
-            assert_eq!(s.position, expected);
-        }
-        let back: Vec<_> = [
-            Position::Left,
-            Position::Right,
-            Position::Center,
-            Position::CenterLeft,
-            Position::CenterRight,
-            Position::Popup("x".into()),
-        ]
-        .iter()
-        .map(Leaf::to_value)
-        .collect();
-        assert_eq!(back, ["left", "right", "center", "q", "e", "popup.x"].map(Value::from));
-        assert!(s.set("position", &Value::from("popup.")).is_err());
-        assert!(s.set("position", &Value::from("up")).is_err());
-        assert!(s.set("position", &Value::from(1.0)).is_err());
+        assert_eq!(s.position, Position::Right);
+        assert_eq!(s.get("position"), Err(PropError::UnknownProperty("position".into())));
+        assert!(s.set("position", &Value::from("left")).is_err());
     }
 
     #[test]
@@ -488,22 +425,21 @@ mod tests {
             (Value::from("all"), DisplaySel::All),
             (Value::from("main"), DisplaySel::Main),
             (Value::from("active"), DisplaySel::Active),
-            (Value::from("1, 3"), DisplaySel::List(vec![1, 3])),
-            (Value::from(2.0), DisplaySel::List(vec![2])),
+            (Value::from(2.0), DisplaySel::Index(2)),
         ] {
             s.set("display", &input).unwrap();
             assert_eq!(s.display, expected);
-            assert_eq!(DisplaySel::from_value(&DisplaySel::All, &[], &s.get("display").unwrap()), Ok(expected));
+            assert_eq!(DisplaySel::from_value(&[], &s.get("display").unwrap()), Ok(expected));
         }
-        for bad in [Value::from("0"), Value::from("x"), Value::from(0.0), Value::from(1.5), Value::Nil] {
+        for bad in [Value::from("1,2"), Value::from("x"), Value::from(0.0), Value::from(1.5), Value::Nil] {
             assert!(s.set("display", &bad).is_err());
         }
         assert!(DisplaySel::All.matches(2, false, false));
         assert!(DisplaySel::Main.matches(2, true, false));
         assert!(!DisplaySel::Main.matches(1, false, true));
         assert!(DisplaySel::Active.matches(1, false, true));
-        assert!(DisplaySel::List(vec![2]).matches(2, false, false));
-        assert!(!DisplaySel::List(vec![2]).matches(1, true, true));
+        assert!(DisplaySel::Index(2).matches(2, false, false));
+        assert!(!DisplaySel::Index(2).matches(1, true, true));
     }
 
     #[test]

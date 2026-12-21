@@ -26,10 +26,10 @@ pub enum Cli {
 }
 
 /// Parses `KEY=VALUE` arguments. Values are always strings.
-fn pairs(args: &[String]) -> Result<BTreeMap<String, serde_json::Value>, String> {
+fn pairs(args: &[String]) -> Result<BTreeMap<String, String>, String> {
     args.iter()
         .map(|a| match a.split_once('=') {
-            Some((k, v)) if !k.is_empty() => Ok((k.to_owned(), serde_json::json!(v))),
+            Some((k, v)) if !k.is_empty() => Ok((k.to_owned(), v.to_owned())),
             _ => Err(format!("expected KEY=VALUE, got '{a}'")),
         })
         .collect()
@@ -71,7 +71,6 @@ mod tests {
     use super::*;
     use crate::event::{Event, EventSender};
     use crate::ipc::Response;
-    use serde_json::json;
     use std::sync::{Arc, mpsc};
 
     fn args(s: &str) -> Vec<String> {
@@ -89,7 +88,7 @@ mod tests {
             parse(&args("trigger ev A=1 B=x")),
             Ok(Cli::Client(Request::Trigger {
                 event: "ev".into(),
-                env: BTreeMap::from([("A".into(), json!("1")), ("B".into(), json!("x"))])
+                env: BTreeMap::from([("A".into(), "1".into()), ("B".into(), "x".into())])
             }))
         );
         assert!(parse(&args("query bar")).unwrap_err().starts_with("invalid arguments: query bar"));

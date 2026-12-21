@@ -48,7 +48,7 @@ impl ItemLayout {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct BracketLayout {
+pub struct GroupLayout {
     pub name: String,
     pub rect: Rect,
 }
@@ -66,7 +66,7 @@ pub struct BarLayout {
     pub frame: Rect,
     pub visible: bool,
     pub items: Vec<ItemLayout>,
-    pub brackets: Vec<BracketLayout>,
+    pub groups: Vec<GroupLayout>,
     pub popups: Vec<PopupLayout>,
 }
 
@@ -209,12 +209,12 @@ fn layout_bar(model: &Model, d: &Display, m: &mut dyn TextMeasurer) -> BarLayout
         })
         .collect();
 
-    let brackets = model
+    let groups = model
         .items
         .iter()
         .filter(|i| shown_on(&i.style, d))
         .filter_map(|i| match &i.kind {
-            ItemKind::Bracket { members } => layout_bracket(i, members, &items, h),
+            ItemKind::Group { members } => layout_group(i, members, &items, h),
             ItemKind::Item => None,
         })
         .collect();
@@ -232,19 +232,19 @@ fn layout_bar(model: &Model, d: &Display, m: &mut dyn TextMeasurer) -> BarLayout
         frame,
         visible: !bar.hidden && (!d.fullscreen || bar.show_in_fullscreen),
         items,
-        brackets,
+        groups,
         popups,
     }
 }
 
-fn layout_bracket(item: &Item, members: &[String], items: &[ItemLayout], h: f64) -> Option<BracketLayout> {
+fn layout_group(item: &Item, members: &[String], items: &[ItemLayout], h: f64) -> Option<GroupLayout> {
     let rects: Vec<Rect> = items.iter().filter(|l| members.contains(&l.name)).map(|l| l.frame).collect();
     let span = rects.iter().skip(1).fold(*rects.first()?, |acc, r| acc.union(r));
     let center_y = h / 2.0 + item.style.y_offset;
     let mut bg = item.style.background.clone();
     bg.drawing = true;
     let rect = background_rect(&bg, span.x, span.width, center_y, h)?;
-    Some(BracketLayout { name: item.name.clone(), rect })
+    Some(GroupLayout { name: item.name.clone(), rect })
 }
 
 fn layout_popup(
@@ -311,10 +311,27 @@ mod tests {
         for (name, props) in items {
             m.add(name, ItemKind::Item).unwrap();
             for (k, v) in *props {
-                m.set(&Target::Item((*name).into()), k, v).unwrap();
+                if *k == "position" {
+                    m.items.last_mut().unwrap().style.position = position(v);
+                } else {
+                    m.set(&Target::Item((*name).into()), k, v).unwrap();
+                }
             }
         }
         m
+    }
+
+    /// Positions by their SketchyBar names; `rustybar.bar` sets them in real use.
+    fn position(v: &Value) -> Position {
+        let Value::Str(s) = v else { panic!("position must be a string") };
+        match s.as_str() {
+            "left" => Position::Left,
+            "right" => Position::Right,
+            "center" => Position::Center,
+            "q" => Position::CenterLeft,
+            "e" => Position::CenterRight,
+            p => Position::Popup(p.strip_prefix("popup.").unwrap().to_owned()),
+        }
     }
 
     fn run(m: &Model) -> Vec<BarLayout> {
@@ -449,18 +466,18 @@ mod tests {
     }
 
     #[test]
-    fn brackets_span_their_members() {
+    fn groups_span_their_members() {
         let mut m = model(&[
             ("a", &[("position", s("left")), ("label.string", s("aa"))]),
             ("b", &[("position", s("left")), ("label.string", s("bbb")), ("padding_left", n(5.0))]),
         ]);
-        m.add("br", ItemKind::Bracket { members: vec!["a".into(), "b".into()] }).unwrap();
-        m.set(&Target::Item("br".into()), "background.height", &n(20.0)).unwrap();
-        m.add("empty", ItemKind::Bracket { members: vec!["zz".into()] }).unwrap();
-        m.add("one", ItemKind::Bracket { members: vec!["a".into()] }).unwrap();
+        m.add("g", ItemKind::Group { members: vec!["a".into(), "b".into()] }).unwrap();
+        m.set(&Target::Item("g".into()), "background.height", &n(20.0)).unwrap();
+        m.add("empty", ItemKind::Group { members: vec![] }).unwrap();
+        m.add("one", ItemKind::Group { members: vec!["a".into()] }).unwrap();
         m.set(&Target::Item("one".into()), "drawing", &Value::from(false)).unwrap();
         let bars = run(&m);
-        assert_eq!(bars[0].brackets, vec![BracketLayout { name: "br".into(), rect: Rect::new(0.0, 5.0, 55.0, 20.0) }]);
+        assert_eq!(bars[0].groups, vec![GroupLayout { name: "g".into(), rect: Rect::new(0.0, 5.0, 55.0, 20.0) }]);
         assert_eq!(bars[0].items.len(), 2);
     }
 

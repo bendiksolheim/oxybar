@@ -48,10 +48,6 @@ impl Rect {
     pub fn offset(&self, dx: f64, dy: f64) -> Rect {
         Rect::new(self.x + dx, self.y + dy, self.width, self.height)
     }
-
-    pub fn origin(&self) -> Point {
-        Point::new(self.x, self.y)
-    }
 }
 
 #[cfg(test)]
@@ -68,7 +64,6 @@ mod tests {
         assert!(!r.contains(Point::new(20.0, 60.0)));
         assert!(!r.contains(Point::new(5.0, 30.0)));
         assert!(!r.contains(Point::new(20.0, 5.0)));
-        assert_eq!(r.origin(), Point::new(10.0, 20.0));
     }
 
     #[test]

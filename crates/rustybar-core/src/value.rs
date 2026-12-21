@@ -1,7 +1,7 @@
 //! Dynamically typed property values and the path-based property system.
 //!
 //! Every style struct implements [`Prop`], so a property can be read or written by a dotted
-//! path such as `label.background.color`. Lua, IPC and the animator all go through this.
+//! path such as `label.background.color`. Lua and the animator both go through this.
 
 use std::fmt;
 
@@ -147,7 +147,7 @@ pub trait Prop {
 
 /// A leaf property: only valid with an empty remaining path.
 pub trait Leaf: Sized {
-    fn from_value(current: &Self, path: &[&str], value: &Value) -> Result<Self, PropError>;
+    fn from_value(path: &[&str], value: &Value) -> Result<Self, PropError>;
     fn to_value(&self) -> Value;
 }
 
@@ -156,7 +156,7 @@ impl<T: Leaf> Prop for T {
         if !path.is_empty() {
             return Err(PropError::UnknownProperty(join(full)));
         }
-        *self = T::from_value(self, full, value)?;
+        *self = T::from_value(full, value)?;
         Ok(())
     }
 
@@ -169,10 +169,9 @@ impl<T: Leaf> Prop for T {
 }
 
 impl Leaf for f64 {
-    fn from_value(_: &Self, path: &[&str], value: &Value) -> Result<Self, PropError> {
+    fn from_value(path: &[&str], value: &Value) -> Result<Self, PropError> {
         match value {
             Value::Number(n) => Ok(*n),
-            Value::Str(s) => s.trim().parse().map_err(|_| invalid(path, "number", value)),
             _ => Err(invalid(path, "number", value)),
         }
     }
@@ -182,15 +181,9 @@ impl Leaf for f64 {
 }
 
 impl Leaf for bool {
-    fn from_value(current: &Self, path: &[&str], value: &Value) -> Result<Self, PropError> {
+    fn from_value(path: &[&str], value: &Value) -> Result<Self, PropError> {
         match value {
             Value::Bool(b) => Ok(*b),
-            Value::Str(s) => match s.as_str() {
-                "on" | "true" => Ok(true),
-                "off" | "false" => Ok(false),
-                "toggle" => Ok(!current),
-                _ => Err(invalid(path, "boolean", value)),
-            },
             _ => Err(invalid(path, "boolean", value)),
         }
     }
@@ -200,7 +193,7 @@ impl Leaf for bool {
 }
 
 impl Leaf for String {
-    fn from_value(_: &Self, path: &[&str], value: &Value) -> Result<Self, PropError> {
+    fn from_value(path: &[&str], value: &Value) -> Result<Self, PropError> {
         match value {
             Value::Str(s) => Ok(s.clone()),
             Value::Number(n) => Ok(format_number(*n)),
@@ -218,7 +211,7 @@ pub fn format_number(n: f64) -> String {
 }
 
 impl Leaf for Color {
-    fn from_value(_: &Self, path: &[&str], value: &Value) -> Result<Self, PropError> {
+    fn from_value(path: &[&str], value: &Value) -> Result<Self, PropError> {
         match value {
             Value::Color(c) => Ok(*c),
             Value::Number(n) if *n >= 0.0 && *n <= f64::from(u32::MAX) && n.fract() == 0.0 => Ok(Color(*n as u32)),
@@ -236,11 +229,11 @@ impl Leaf for Color {
 
 /// `None` means "dynamic" (computed from content).
 impl Leaf for Option<f64> {
-    fn from_value(current: &Self, path: &[&str], value: &Value) -> Result<Self, PropError> {
+    fn from_value(path: &[&str], value: &Value) -> Result<Self, PropError> {
         match value {
             Value::Nil => Ok(None),
             Value::Str(s) if s == "dynamic" => Ok(None),
-            _ => f64::from_value(&current.unwrap_or(0.0), path, value).map(Some),
+            _ => f64::from_value(path, value).map(Some),
         }
     }
     fn to_value(&self) -> Value {
@@ -285,7 +278,6 @@ macro_rules! string_enum {
     ($ty:ident { $($variant:ident = $s:literal),* $(,)? }) => {
         impl $crate::value::Leaf for $ty {
             fn from_value(
-                _: &Self,
                 path: &[&str],
                 value: &$crate::value::Value,
             ) -> Result<Self, $crate::value::PropError> {
@@ -378,16 +370,10 @@ mod tests {
         o.set("color", &Value::Color(Color(7))).unwrap();
         assert_eq!(o.color, Color(7));
         o.set("inner.size", &Value::from(4.5)).unwrap();
-        o.set("inner.size", &Value::from(" 5 ")).unwrap();
-        assert_eq!(o.get("inner.size").unwrap(), Value::Number(5.0));
+        assert_eq!(o.get("inner.size").unwrap(), Value::Number(4.5));
         o.set("inner.on", &Value::from(true)).unwrap();
-        o.set("inner.on", &Value::from("toggle")).unwrap();
-        assert!(!o.inner.on);
-        o.set("inner.on", &Value::from("on")).unwrap();
-        o.set("inner.on", &Value::from("true")).unwrap();
         assert!(o.inner.on);
-        o.set("inner.on", &Value::from("off")).unwrap();
-        o.set("inner.on", &Value::from("false")).unwrap();
+        o.set("inner.on", &Value::from(false)).unwrap();
         assert_eq!(o.get("inner.on").unwrap(), Value::Bool(false));
         o.set("width", &Value::from(10.0)).unwrap();
         assert_eq!(o.get("width").unwrap(), Value::Number(10.0));
@@ -416,9 +402,9 @@ mod tests {
             expected: e,
             got: g.to_owned(),
         };
-        assert_eq!(o.set("inner.size", &Value::from("x")), Err(bad("inner.size", "number", "string")));
+        assert_eq!(o.set("inner.size", &Value::from("5")), Err(bad("inner.size", "number", "string")));
         assert_eq!(o.set("inner.size", &Value::Nil), Err(bad("inner.size", "number", "nil")));
-        assert_eq!(o.set("inner.on", &Value::from("maybe")), Err(bad("inner.on", "boolean", "string")));
+        assert_eq!(o.set("inner.on", &Value::from("on")), Err(bad("inner.on", "boolean", "string")));
         assert_eq!(o.set("inner.on", &Value::from(1.0)), Err(bad("inner.on", "boolean", "number")));
         assert_eq!(o.set("name", &Value::Nil), Err(bad("name", "string", "nil")));
         assert_eq!(o.set("color", &Value::from(-1.0)), Err(bad("color", "color", "number")));

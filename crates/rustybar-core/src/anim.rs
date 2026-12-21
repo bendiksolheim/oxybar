@@ -64,11 +64,6 @@ impl Animator {
         !self.tweens.is_empty()
     }
 
-    /// The value the property will have when its animations finish, if it is animating.
-    pub fn final_value(&self, target: &Target, path: &str) -> Option<&Value> {
-        self.last(target, path).map(|t| &t.to)
-    }
-
     fn last(&self, target: &Target, path: &str) -> Option<&Tween> {
         self.tweens.iter().rev().find(|t| &t.target == target && t.path == path)
     }
@@ -93,10 +88,6 @@ impl Animator {
     /// Stops animating a property (for example because it was set directly).
     pub fn cancel(&mut self, target: &Target, path: &str) {
         self.tweens.retain(|t| !(&t.target == target && t.path == path));
-    }
-
-    pub fn cancel_target(&mut self, target: &Target) {
-        self.tweens.retain(|t| &t.target != target);
     }
 
     /// Values to apply at time `now`. Finished tweens are removed after emitting their end value.
@@ -135,7 +126,7 @@ mod tests {
         }
         assert_eq!(Curve::Quadratic.ease(0.5), 0.25);
         assert_eq!(Curve::default(), Curve::Linear);
-        assert_eq!(Curve::from_value(&Curve::Linear, &[], &Value::from("tanh")), Ok(Curve::Tanh));
+        assert_eq!(Curve::from_value(&[], &Value::from("tanh")), Ok(Curve::Tanh));
         assert_eq!(Curve::Exp.to_value(), Value::from("exp"));
     }
 
@@ -145,11 +136,9 @@ mod tests {
         let t = Target::Item("a".into());
         a.add(t.clone(), "width", Value::from(0.0), Value::from(100.0), (Curve::Linear, 1.0), 10.0);
         assert!(a.is_active());
-        assert_eq!(a.final_value(&t, "width"), Some(&Value::from(100.0)));
         assert_eq!(a.step(10.5), vec![(t.clone(), "width".into(), Value::from(50.0))]);
         assert_eq!(a.step(11.5), vec![(t.clone(), "width".into(), Value::from(100.0))]);
         assert!(!a.is_active());
-        assert_eq!(a.final_value(&t, "width"), None);
     }
 
     #[test]
@@ -169,14 +158,14 @@ mod tests {
     #[test]
     fn zero_duration_and_cancel() {
         let mut a = Animator::default();
-        let t = Target::Default;
+        let t = Target::Bar;
         a.add(t.clone(), "x", Value::from(0.0), Value::from(1.0), (Curve::Linear, 0.0), 0.0);
         assert_eq!(a.step(0.0), vec![(t.clone(), "x".into(), Value::from(1.0))]);
         a.add(t.clone(), "x", Value::from(0.0), Value::from(1.0), (Curve::Linear, 1.0), 0.0);
         a.add(t.clone(), "y", Value::from(0.0), Value::from(1.0), (Curve::Linear, 1.0), 0.0);
         a.cancel(&t, "x");
         assert_eq!(a.step(0.5).len(), 1);
-        a.cancel_target(&t);
+        a.cancel(&t, "y");
         assert!(!a.is_active());
     }
 }

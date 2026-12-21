@@ -121,7 +121,7 @@ fn target_of(name: &str) -> Target {
     }
 }
 
-/// A handle to a placed item: `self` in widget callbacks, or `rustybar.item(name)`.
+/// A handle to a placed item: `self` in widget callbacks.
 #[derive(Clone)]
 pub struct ItemHandle {
     name: String,
@@ -139,7 +139,6 @@ impl UserData for ItemHandle {
             let v = this.world.borrow_mut().model.get(&Target::Item(this.name.clone()), &path).map_err(lua_err)?;
             to_lua(lua, &v)
         });
-        methods.add_method("remove", |_, this, ()| this.world.borrow_mut().remove_item(&this.name).map_err(lua_err));
     }
 }
 
@@ -195,21 +194,6 @@ impl Runtime {
         ));
 
         let w = self.world.clone();
-        api.push((
-            "item",
-            lua.create_function(move |_, name: String| match w.borrow().model.item(&name) {
-                Some(_) => Ok(ItemHandle { name, world: w.clone() }),
-                None => Err(lua_err(ModelError::NoSuchItem(name))),
-            }),
-        ));
-
-        let w = self.world.clone();
-        api.push((
-            "remove",
-            lua.create_function(move |_, name: String| w.borrow_mut().remove_item(&name).map_err(lua_err)),
-        ));
-
-        let w = self.world.clone();
         api.push(("set", lua.create_function(move |_, (name, t): (String, Table)| apply(&w, &target_of(&name), &t))));
 
         let w = self.world.clone();
@@ -259,7 +243,7 @@ impl Runtime {
             lua.create_function(move |_, (opts, body): (Table, Function)| {
                 let curve_name: Option<String> = opts.get("curve")?;
                 let curve = match curve_name {
-                    Some(c) => Curve::from_value(&Curve::Linear, &["curve"], &Value::Str(c))
+                    Some(c) => Curve::from_value(&["curve"], &Value::Str(c))
                         .map_err(|e| mlua::Error::runtime(e.to_string()))?,
                     None => Curve::Tanh,
                 };
@@ -268,15 +252,6 @@ impl Runtime {
                 let result = body.call::<()>(());
                 w.borrow_mut().animation = previous;
                 result
-            }),
-        ));
-
-        let w = self.world.clone();
-        api.push((
-            "add_event",
-            lua.create_function(move |_, (name, notification): (String, Option<String>)| {
-                w.borrow_mut().custom_events.insert(name, notification);
-                Ok(())
             }),
         ));
 
@@ -407,38 +382,47 @@ mod tests {
         rt.exec(
             r#"
             local rb = require("rustybar")
-            rb.bar { left = { rb.widget { name = "a", label = { string = "hi" } }, rb.widget { name = "b" } } }
-            local a = rb.item("a")
-            assert(a.name == "a")
-            assert(a:get("label.string") == "hi")
+            rb.bar { left = {
+                rb.widget {
+                    name = "a",
+                    label = { string = "hi" },
+                    setup = function(self)
+                        assert(self.name == "a")
+                        assert(self:get("label.string") == "hi")
+                        self:set { ["label.color"] = 0xff00ff00 }
+                        assert(self:get("label.color") == 0xff00ff00)
+                    end,
+                },
+                rb.widget { name = "b" },
+            } }
             rb.set("b", { width = 12.5 })
             assert(rb.get("b", "width") == 12.5)
+            rb.set("b", { width = "dynamic" })
+            assert(rb.get("b", "width") == nil)
             rb.set("bar", { hidden = true, height = 40, position = "bottom" })
             assert(rb.get("bar", "height") == 40)
-            a:set { ["label.color"] = 0xff00ff00 }
-            assert(a:get("label.color") == 0xff00ff00)
-            rb.item("b"):remove()
             "#,
             "test",
         )
         .unwrap();
         let w = rt.world.borrow();
         assert!(w.model.bar.hidden);
-        assert_eq!(w.model.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["a"]);
     }
 
     #[test]
     fn api_errors() {
         let rt = rt();
-        rt.exec(r#"rustybar.bar { left = { rustybar.widget { name = "a" } } }"#, "t").unwrap();
-        assert!(err(&rt, r#"rustybar.item("zz")"#).contains("no item named 'zz'"));
-        assert!(err(&rt, r#"rustybar.remove("zz")"#).contains("no item named"));
+        rt.exec(
+            r#"rustybar.bar { left = { rustybar.widget { name = "a", setup = function(self) handle = self end } } }"#,
+            "t",
+        )
+        .unwrap();
         assert!(err(&rt, r#"rustybar.set("a", { nope = 1 })"#).contains("unknown property 'nope'"));
         assert!(err(&rt, r#"rustybar.set("a", { position = "left" })"#).contains("'position' is decided by"));
         assert!(err(&rt, r#"rustybar.set("a", { popup = { drawing = true } })"#).contains("popups are not supported"));
         assert!(err(&rt, r#"rustybar.set("default", { width = 1 })"#).contains("no item named 'default'"));
         assert!(err(&rt, r#"rustybar.get("a", "nope")"#).contains("unknown property"));
-        assert!(err(&rt, r#"rustybar.item("a"):get("nope")"#).contains("unknown property"));
+        assert!(err(&rt, r#"handle:get("nope")"#).contains("unknown property"));
         assert!(err(&rt, r#"rustybar.set("a", { [1] = 2 })"#).contains("property names must be strings, got integer"));
         assert!(
             err(&rt, r#"rustybar.set("a", { width = print })"#).contains("'width': unsupported value of type function")
@@ -447,9 +431,8 @@ mod tests {
         assert!(
             err(&rt, r#"rustybar.animate({ curve = "wobble" }, function() end)"#).contains("invalid value for 'curve'")
         );
-        assert!(err(&rt, r#"rustybar.item("a"):remove(); rustybar.item("a")"#).contains("no item"));
         assert!(err(&rt, r#"rustybar.bar {}"#).contains("rustybar.bar can only be called once"));
-        for removed in ["add", "default", "bracket"] {
+        for removed in ["add", "default", "bracket", "item", "remove", "add_event"] {
             assert!(err(&rt, &format!("rustybar.{removed}('x')")).contains("attempt to call a nil value"));
         }
     }
@@ -519,8 +502,6 @@ mod tests {
             rustybar.trigger("custom", { a = 1, b = "two" })
             rustybar.trigger("bare")
             rustybar.reload()
-            rustybar.add_event("theme", "AppleInterfaceThemeChangedNotification")
-            rustybar.add_event("plain")
             "#,
             "t",
         )
@@ -532,8 +513,6 @@ mod tests {
         assert!(matches!(&w.effects[2], Effect::Trigger { event, env } if event == "custom" && env.len() == 2));
         assert!(matches!(&w.effects[3], Effect::Trigger { env, .. } if env.is_empty()));
         assert!(matches!(&w.effects[4], Effect::Reload));
-        assert_eq!(w.event_for_notification("AppleInterfaceThemeChangedNotification"), Some("theme".into()));
-        assert_eq!(w.custom_events.get("plain"), Some(&None));
     }
 
     #[test]
@@ -541,8 +520,7 @@ mod tests {
         let rt = rt();
         rt.exec(
             r#"
-            rustybar.bar { left = { rustybar.widget { name = "a", width = 0 } } }
-            local a = rustybar.item("a")
+            rustybar.bar { left = { rustybar.widget { name = "a", width = 0, setup = function(self) a = self end } } }
             rustybar.animate({ curve = "linear", duration = 2 }, function()
                 a:set { width = 100, label = { string = "now" } }
             end)

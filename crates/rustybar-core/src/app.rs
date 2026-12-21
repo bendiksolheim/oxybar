@@ -11,7 +11,7 @@ use mlua::Function;
 use crate::config::stamp;
 use crate::event::{Event, EventSender, MouseEvent, MouseKind, PlatformEvent, Waker, modifier_names};
 use crate::geometry::Rect;
-use crate::ipc::{Request, Response, json_to_value};
+use crate::ipc::{Request, Response};
 use crate::layout::layout;
 use crate::lua::Runtime;
 use crate::platform::Platform;
@@ -23,6 +23,8 @@ use crate::world::{Effect, log};
 pub const FRAME_INTERVAL: f64 = 1.0 / 60.0;
 /// How often the config file is checked for edits.
 pub const RELOAD_INTERVAL: f64 = 1.0;
+/// Runs `rustybar.exec` commands.
+const SHELL: &str = "/bin/sh";
 /// Limit on effect rounds per pump, so triggers that trigger each other cannot hang the bar.
 const MAX_EFFECT_ROUNDS: usize = 64;
 
@@ -38,7 +40,6 @@ pub struct App<P: Platform> {
     rx: Receiver<Event>,
     callbacks: HashMap<u64, Function>,
     next_process: u64,
-    shell: String,
     displays_dirty: bool,
     reload_requested: bool,
     quit: bool,
@@ -59,7 +60,6 @@ impl<P: Platform> App<P> {
             rx,
             callbacks: HashMap::new(),
             next_process: 1,
-            shell: "/bin/sh".to_owned(),
             displays_dirty: true,
             reload_requested: false,
             quit: false,
@@ -69,10 +69,6 @@ impl<P: Platform> App<P> {
     /// A handle other threads (IPC, processes, the platform) use to post events.
     pub fn sender(&self) -> EventSender {
         self.sender.clone()
-    }
-
-    pub fn set_shell(&mut self, shell: &str) {
-        self.shell = shell.to_owned();
     }
 
     pub fn should_quit(&self) -> bool {
@@ -186,12 +182,8 @@ impl<P: Platform> App<P> {
             E::FrontAppSwitched(app) => rt.dispatch("front_app_switched", None, &one("app", Value::Str(app))),
             E::SystemWillSleep => rt.dispatch("system_will_sleep", None, &none),
             E::SystemWoke => rt.dispatch("system_woke", None, &none),
-            E::Notification(name) => {
-                let event = rt.world.borrow().event_for_notification(&name);
-                if let Some(event) = event {
-                    rt.dispatch(&event, None, &one("notification", Value::Str(name)));
-                }
-            }
+            // A distributed notification is an event under its own name.
+            E::Notification(name) => rt.dispatch(&name, None, &none),
             E::VolumeChanged(v) => rt.dispatch("volume_change", None, &one("volume", Value::Number(v))),
             E::PowerSourceChanged(s) => rt.dispatch("power_source_change", None, &one("source", Value::Str(s))),
             E::WifiChanged(ssid) => rt.dispatch("wifi_change", None, &one("ssid", Value::Str(ssid))),
@@ -278,7 +270,7 @@ impl<P: Platform> App<P> {
                         if let Some(f) = callback {
                             self.callbacks.insert(id, f);
                         }
-                        crate::process::spawn(&self.shell, id, &cmd, self.sender.clone());
+                        crate::process::spawn(SHELL, id, &cmd, self.sender.clone());
                     }
                     Effect::Trigger { event, env } => self.runtime.dispatch(&event, None, &|_| env.clone()),
                     Effect::Reload => self.reload_requested = true,
@@ -292,15 +284,9 @@ impl<P: Platform> App<P> {
     fn request(&mut self, request: Request, now: f64) -> Response {
         match request {
             Request::Trigger { event, env } => {
-                let env: Result<Vec<(String, Value)>, String> =
-                    env.iter().map(|(k, v)| json_to_value(k, v).map(|v| (k.clone(), v))).collect();
-                match env {
-                    Ok(env) => {
-                        self.runtime.world.borrow_mut().effects.push(Effect::Trigger { event, env });
-                        Response::ok()
-                    }
-                    Err(e) => Response::error(e),
-                }
+                let env = env.into_iter().map(|(k, v)| (k, Value::Str(v))).collect();
+                self.runtime.world.borrow_mut().effects.push(Effect::Trigger { event, env });
+                Response::ok()
             }
             Request::Reload => match self.reload(now) {
                 Ok(()) => Response::ok(),
@@ -339,7 +325,6 @@ mod tests {
     use crate::model::Target;
     use crate::platform::{LayerChange, WindowChange};
     use crate::testutil::FakePlatform;
-    use std::path::Path;
     use std::time::{Duration, Instant};
 
     struct Fixture {
@@ -504,18 +489,13 @@ mod tests {
             &format!(
                 "{RECORDER}
                 rustybar.bar {{ height = 40, left = {{ rustybar.widget {{ name = 'a' }} }} }}
-                rustybar.add_event('custom')
                 rustybar.subscribe('custom', record)"
             ),
         );
         f.app.start(0.0);
-        let trig = |env: serde_json::Value| Request::Trigger {
-            event: "custom".into(),
-            env: serde_json::from_value(env).unwrap(),
-        };
-        assert_eq!(ipc(&mut f.app, trig(serde_json::json!({"app": "x"}))), Response::ok());
+        let env = BTreeMap::from([("app".into(), "x".into())]);
+        assert_eq!(ipc(&mut f.app, Request::Trigger { event: "custom".into(), env }), Response::ok());
         assert_eq!(seen(&f.app), ["custom app=x"]);
-        assert!(!ipc(&mut f.app, trig(serde_json::json!({"app": [1]}))).ok);
 
         assert_eq!(ipc(&mut f.app, Request::Exit), Response::ok());
         assert!(f.app.should_quit());
@@ -529,9 +509,8 @@ mod tests {
                 return rustybar.widget {{ name = name, space = space, on = {{ space_change = function(_, env) record(env) end }} }}
             end
             rustybar.bar {{ left = {{ w('s1', 1), w('s2', 2), w('plain') }} }}
-            rustybar.add_event('theme', 'AppleThemeChanged')
             rustybar.subscribe({{ 'display_change', 'front_app_switched', 'system_will_sleep', 'system_woke',
-                'volume_change', 'power_source_change', 'wifi_change', 'theme' }}, record)"
+                'volume_change', 'power_source_change', 'wifi_change', 'AppleThemeChanged' }}, record)"
         );
         let mut f = fixture("platform", &config);
         f.app.start(0.0);
@@ -560,7 +539,7 @@ mod tests {
                 "front_app_switched app=Safari",
                 "system_will_sleep",
                 "system_woke",
-                "theme notification=AppleThemeChanged",
+                "AppleThemeChanged",
                 "volume_change volume=50",
                 "power_source_change source=AC",
                 "wifi_change ssid=home",
@@ -654,23 +633,6 @@ mod tests {
         f.app.start(0.0);
         assert!(ipc(&mut f.app, Request::Trigger { event: "ping".into(), env: BTreeMap::new() }).ok);
         assert!(f.app.runtime.world.borrow().effects.is_empty());
-    }
-
-    #[test]
-    fn custom_shell() {
-        let mut f = fixture(
-            "shell",
-            r#"seen = {}; rustybar.exec("x", function(out, status) table.insert(seen, tostring(status)) end)"#,
-        );
-        f.app.set_shell("/nonexistent/sh");
-        f.app.start(0.0);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while seen(&f.app).is_empty() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-            f.app.pump(0.1);
-        }
-        assert_eq!(seen(&f.app), ["-1"]);
-        let _ = Path::new("");
     }
 }
 

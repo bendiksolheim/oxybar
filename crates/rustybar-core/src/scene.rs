@@ -92,8 +92,7 @@ fn background_layer(key: &str, size: Rect, bg: &Background) -> Layer {
 }
 
 fn style_of<'a>(model: &'a Model, name: &str) -> &'a ItemStyle {
-    // Layouts are built from the same model, so the item always exists.
-    model.item(name).map_or(&model.defaults, |i| &i.style)
+    &model.item(name).expect("layouts are built from the same model").style
 }
 
 fn hits(items: &[ItemLayout], origin: Rect) -> Vec<(String, Rect)> {
@@ -115,13 +114,10 @@ pub fn build(model: &Model, bars: &[BarLayout], scales: &BTreeMap<u32, f64>) -> 
             y_offset: 0.0,
         };
         let mut layers = vec![background_layer("bar", b.frame, &bar_bg)];
-        layers.extend(b.brackets.iter().map(|br| Layer {
-            key: format!("bracket:{}", br.name),
-            frame: br.rect,
-            ops: vec![rect_op(
-                Rect::new(0.0, 0.0, br.rect.width, br.rect.height),
-                &style_of(model, &br.name).background,
-            )],
+        layers.extend(b.groups.iter().map(|g| Layer {
+            key: format!("group:{}", g.name),
+            frame: g.rect,
+            ops: vec![rect_op(Rect::new(0.0, 0.0, g.rect.width, g.rect.height), &style_of(model, &g.name).background)],
         }));
         layers.extend(b.items.iter().map(|i| item_layer(style_of(model, &i.name), i)));
         let mut tracking = vec![Rect::new(0.0, 0.0, b.frame.width, b.frame.height)];
@@ -215,6 +211,7 @@ mod tests {
     use super::*;
     use crate::layout::layout;
     use crate::model::{ItemKind, Target};
+    use crate::style::Position;
     use crate::testutil::{FakePlatform, display};
     use crate::value::{Color, Value};
 
@@ -229,7 +226,7 @@ mod tests {
         m.bar.corner_radius = 100.0;
         m.add("a", ItemKind::Item).unwrap();
         let a = Target::Item("a".into());
-        m.set(&a, "position", &Value::from("left")).unwrap();
+        m.items[0].style.position = Position::Left;
         m.set(&a, "icon.string", &Value::from("i")).unwrap();
         m.set(&a, "icon.background.drawing", &Value::from(true)).unwrap();
         m.set(&a, "label.string", &Value::from("ab")).unwrap();
@@ -241,7 +238,7 @@ mod tests {
     #[test]
     fn builds_bar_layers() {
         let mut m = base();
-        m.add("br", ItemKind::Bracket { members: vec!["a".into()] }).unwrap();
+        m.add("g", ItemKind::Group { members: vec!["a".into()] }).unwrap();
         let s = scenes(&m);
         assert_eq!(s.len(), 1);
         let w = &s[0];
@@ -249,7 +246,7 @@ mod tests {
         assert_eq!(w.props.level, -20);
         assert_eq!(w.props.scale, 2.0);
         let keys: Vec<_> = w.layers.iter().map(|l| l.key.as_str()).collect();
-        assert_eq!(keys, ["bar", "bracket:br", "item:a"]);
+        assert_eq!(keys, ["bar", "group:g", "item:a"]);
         // Corner radius is clamped to half the smaller side.
         assert!(matches!(w.layers[0].ops[0], DrawOp::Rect { radius: 15.0, .. }));
         let item = &w.layers[2];
@@ -265,7 +262,7 @@ mod tests {
         let mut m = base();
         m.add("child", ItemKind::Item).unwrap();
         let c = Target::Item("child".into());
-        m.set(&c, "position", &Value::from("popup.a")).unwrap();
+        m.items[1].style.position = Position::Popup("a".into());
         m.set(&c, "label.string", &Value::from("c")).unwrap();
         let a = Target::Item("a".into());
         m.set(&a, "popup.drawing", &Value::from(true)).unwrap();
@@ -328,8 +325,8 @@ mod tests {
         assert!(tracking.is_some());
         assert!(matches!(&layers[..], [LayerChange::Upsert { ops: None, .. }]));
 
-        // Removing the item removes its layer.
-        m.remove("a").unwrap();
+        // Hiding the item removes its layer.
+        m.set(&Target::Item("a".into()), "drawing", &Value::from(false)).unwrap();
         let gone = scenes(&m);
         let WindowChange::Update { layers, .. } = &diff(&moved, &gone)[0] else { panic!() };
         assert_eq!(layers, &vec![LayerChange::Remove { key: "item:a".into() }]);

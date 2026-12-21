@@ -11,18 +11,17 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::event::{Event, EventSender};
-use crate::value::Value;
 
 pub const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
-    /// Fire an event, with optional environment for its subscribers.
+    /// Fire an event, with optional environment for its subscribers. Values are always strings.
     Trigger {
         event: String,
         #[serde(default)]
-        env: BTreeMap<String, serde_json::Value>,
+        env: BTreeMap<String, String>,
     },
     Reload,
     Exit,
@@ -42,17 +41,6 @@ impl Response {
 
     pub fn error(msg: impl Into<String>) -> Self {
         Response { ok: false, error: Some(msg.into()) }
-    }
-}
-
-/// Converts a JSON scalar into a property value.
-pub fn json_to_value(key: &str, v: &serde_json::Value) -> Result<Value, String> {
-    match v {
-        serde_json::Value::Null => Ok(Value::Nil),
-        serde_json::Value::Bool(b) => Ok(Value::Bool(*b)),
-        serde_json::Value::Number(n) => Ok(Value::Number(n.as_f64().unwrap_or(f64::NAN))),
-        serde_json::Value::String(s) => Ok(Value::Str(s.clone())),
-        _ => Err(format!("'{key}': expected a string, number or boolean")),
     }
 }
 
@@ -122,15 +110,10 @@ mod tests {
     }
 
     #[test]
-    fn json_values() {
-        use serde_json::json;
-        assert_eq!(json_to_value("k", &json!(null)), Ok(Value::Nil));
-        assert_eq!(json_to_value("k", &json!(true)), Ok(Value::Bool(true)));
-        assert_eq!(json_to_value("k", &json!(1.5)), Ok(Value::Number(1.5)));
-        assert_eq!(json_to_value("k", &json!("s")), Ok(Value::from("s")));
-        assert_eq!(json_to_value("k", &json!([1])), Err("'k': expected a string, number or boolean".into()));
-        let huge: serde_json::Value = serde_json::from_str("1e400").unwrap_or(json!(null));
-        assert!(json_to_value("k", &huge).is_ok());
+    fn trigger_values_are_strings() {
+        let r: Request = serde_json::from_str(r#"{"cmd":"trigger","event":"x","env":{"A":"1"}}"#).unwrap();
+        assert_eq!(r, Request::Trigger { event: "x".into(), env: BTreeMap::from([("A".into(), "1".into())]) });
+        assert!(serde_json::from_str::<Request>(r#"{"cmd":"trigger","event":"x","env":{"A":1}}"#).is_err());
     }
 
     #[test]
