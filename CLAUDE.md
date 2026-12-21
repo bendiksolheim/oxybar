@@ -19,7 +19,7 @@ A macOS menu bar replacement in Rust, modelled on SketchyBar (see `NOTES-bar-arc
   - `layout`: SketchyBar's five-cursor placement, popups and brackets. Pure functions.
   - `scene`: layouts → windows, layers and `DrawOp`s, plus diffing against the previous frame.
   - `anim`, `timers`, `world`: the animator, timers and shared mutable state.
-  - `lua`: the Lua API (`require("rustybar")`).
+  - `lua`: the Lua API (`require("rustybar")`). `lua/tree.rs` turns the declarative `rb.bar { ... }` tree of widgets and groups into the flat item list.
   - `app`: the event loop. The platform calls `App::pump(now)` and sleeps until the deadline it returns.
   - `ipc`, `cli`, `config`, `process`, `event`: the socket protocol, CLI client, file lookup, child processes and event types.
 - `crates/rustybar-macos`: the `Platform` implementation (`MacPlatform`), event sources and the Carbon run loop.

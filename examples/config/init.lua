@@ -1,9 +1,18 @@
 -- RustyBar example configuration.
 -- Copy this folder to ~/.config/rustybar/ (or run with --config path/to/init.lua).
 -- The file is plain Lua and is reloaded automatically when it changes.
+--
+-- Plugins describe how a widget looks and behaves; this file decides where each one goes.
 
 local rb = require("rustybar")
-local colors = require("plugins.colors")
+local theme = require("theme")
+
+local apple = require("plugins.apple")
+local spaces = require("plugins.spaces")
+local front_app = require("plugins.front_app")
+local clock = require("plugins.clock")
+local battery = require("plugins.battery")
+local hover = require("plugins.hover")
 
 rb.bar {
   position = "top",
@@ -11,28 +20,35 @@ rb.bar {
   margin = 8,
   y_offset = 10,
   corner_radius = 10,
-  color = colors.bar,
+  color = theme.colors.bar,
   blur_radius = 30,
   padding_left = 6,
   padding_right = 6,
   topmost = "window",
-}
 
--- Every item created after this starts from these properties.
-rb.default {
-  padding_left = 3,
-  padding_right = 3,
-  icon = { font = "SF Pro:Bold:14", color = colors.text, padding_left = 6, padding_right = 4 },
-  label = { font = "SF Pro:Semibold:13", color = colors.text, padding_left = 4, padding_right = 6 },
-}
+  -- Every item starts from this. A group's `style` applies on top, and a widget's own
+  -- properties win over both.
+  style = {
+    padding_left = 3,
+    padding_right = 3,
+    icon = { font = theme.fonts.icon, color = theme.colors.text, padding_left = 6, padding_right = 4 },
+    label = { font = theme.fonts.label, color = theme.colors.text, padding_left = 4, padding_right = 6 },
+  },
 
--- Items on the left are placed left to right, items on the right right to left,
--- in the order they are added.
-require("plugins.apple_menu").setup()
-require("plugins.spaces").setup(5)
-require("plugins.front_app").setup()
-require("plugins.clock").setup()
-require("plugins.battery").setup()
+  -- Each region lists its items left to right, as they appear on screen.
+  left = {
+    hover(apple()),
+    rb.group {
+      background = { color = theme.colors.surface_dim, corner_radius = 8, height = 28 },
+      spaces { count = 5 },
+    },
+    front_app(),
+  },
+  right = {
+    battery(),
+    hover(clock()),
+  },
+}
 
 -- A custom event other tools can fire: `rustybar trigger focus_mode STATE=on`
 rb.add_event("focus_mode")

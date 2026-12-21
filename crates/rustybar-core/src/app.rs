@@ -41,6 +41,7 @@ pub struct App<P: Platform> {
     next_process: u64,
     shell: String,
     displays_dirty: bool,
+    reload_requested: bool,
     quit: bool,
 }
 
@@ -61,6 +62,7 @@ impl<P: Platform> App<P> {
             next_process: 1,
             shell: "/bin/sh".to_owned(),
             displays_dirty: true,
+            reload_requested: false,
             quit: false,
         }
     }
@@ -102,6 +104,8 @@ impl<P: Platform> App<P> {
             w.displays = self.platform.displays();
         }
         runtime.exec(&source, &path.to_string_lossy()).map_err(|e| format!("config error: {e}"))?;
+        // A config that reloads itself while loading would reload forever.
+        runtime.world.borrow_mut().effects.retain(|e| !matches!(e, Effect::Reload));
         self.runtime = runtime;
         self.callbacks.clear();
         self.hovered = None;
@@ -121,6 +125,9 @@ impl<P: Platform> App<P> {
             self.runtime.call(&func, ());
         }
         self.process_effects();
+        if std::mem::take(&mut self.reload_requested) {
+            self.reload_and_log(now);
+        }
         self.check_config(now);
         self.runtime.world.borrow_mut().step_animations(now);
         self.render();
@@ -138,10 +145,14 @@ impl<P: Platform> App<P> {
         self.last_check = now;
         let changed = self.config.as_deref().is_some_and(|p| stamp(p) != self.stamp);
         if changed {
-            match self.reload(now) {
-                Ok(()) => log("config reloaded"),
-                Err(e) => log(&e),
-            }
+            self.reload_and_log(now);
+        }
+    }
+
+    fn reload_and_log(&mut self, now: f64) {
+        match self.reload(now) {
+            Ok(()) => log("config reloaded"),
+            Err(e) => log(&e),
         }
     }
 
@@ -271,6 +282,7 @@ impl<P: Platform> App<P> {
                         crate::process::spawn(&self.shell, id, &cmd, self.sender.clone());
                     }
                     Effect::Trigger { event, env } => self.runtime.dispatch(&event, None, &|_| env.clone()),
+                    Effect::Reload => self.reload_requested = true,
                 }
             }
         }
@@ -383,6 +395,11 @@ mod tests {
         Fixture { dir, app }
     }
 
+    /// A config with one bar item.
+    fn bar(name: &str) -> String {
+        format!("rustybar.bar {{ left = {{ rustybar.widget {{ name = '{name}' }} }} }}")
+    }
+
     fn seen(app: &App<FakePlatform>) -> Vec<String> {
         app.runtime.lua.globals().get::<Option<Vec<String>>>("seen").unwrap().unwrap_or_default()
     }
@@ -431,7 +448,10 @@ mod tests {
 
     #[test]
     fn renders_config_and_only_redraws_changes() {
-        let mut f = fixture("render", r#"rustybar.add("clock", { label = { string = "12:00" } })"#);
+        let mut f = fixture(
+            "render",
+            r#"rustybar.bar { right = { rustybar.widget { name = "clock", label = { string = "12:00" } } } }"#,
+        );
         assert_eq!(f.app.start(10.0), Some(11.0));
         assert_eq!(layer_keys(&f.app.platform.take()), ["bar", "item:clock"]);
         f.app.pump(10.5);
@@ -474,12 +494,12 @@ mod tests {
 
     #[test]
     fn hot_reload_and_bad_configs() {
-        let mut f = fixture("reload", r#"rustybar.add("a")"#);
+        let mut f = fixture("reload", &bar("a"));
         let path = f.dir.join("init.lua");
         f.app.start(0.0);
         f.app.platform.take();
         std::thread::sleep(Duration::from_millis(20));
-        std::fs::write(&path, r#"rustybar.add("b")"#).unwrap();
+        std::fs::write(&path, bar("b")).unwrap();
         f.app.pump(0.5);
         assert!(f.app.platform.take().is_empty(), "checked at most once per interval");
         f.app.pump(1.0);
@@ -495,19 +515,29 @@ mod tests {
         let r = ipc(&mut f.app, Request::Reload);
         assert!(r.error.unwrap().starts_with("config error:"));
 
-        std::fs::write(&path, r#"rustybar.add("c")"#).unwrap();
+        std::fs::write(&path, bar("c")).unwrap();
         assert_eq!(ipc(&mut f.app, Request::Reload), Response::ok(None));
         std::fs::remove_file(&path).unwrap();
         assert!(f.app.reload(0.0).unwrap_err().starts_with("cannot read"));
     }
 
     #[test]
+    fn lua_can_request_a_reload() {
+        let config = "rustybar.reload()\nrustybar.subscribe('again', function() rustybar.reload() end)";
+        let mut f = fixture("luareload", config);
+        f.app.start(0.0);
+        let first = std::rc::Rc::as_ptr(&f.app.runtime.world);
+        f.app.pump(0.1);
+        assert_eq!(std::rc::Rc::as_ptr(&f.app.runtime.world), first, "a reload while loading is ignored");
+        assert!(ipc(&mut f.app, Request::Trigger { event: "again".into(), env: BTreeMap::new() }).ok);
+        assert_ne!(std::rc::Rc::as_ptr(&f.app.runtime.world), first);
+    }
+
+    #[test]
     fn ipc_requests() {
         let mut f = fixture(
             "ipc",
-            &format!(
-                "{RECORDER}\nrustybar.add('a')\nrustybar.add_event('custom')\nrustybar.subscribe('custom', record)"
-            ),
+            &format!("{RECORDER}\n{}\nrustybar.add_event('custom')\nrustybar.subscribe('custom', record)", bar("a")),
         );
         f.app.start(0.0);
         let trig = |env: serde_json::Value| Request::Trigger {
@@ -544,12 +574,10 @@ mod tests {
     fn platform_events_reach_subscribers() {
         let config = format!(
             "{RECORDER}
-            rustybar.add('s1', {{ space = 1 }})
-            rustybar.add('s2', {{ space = 2 }})
-            rustybar.add('plain')
-            rustybar.item('s1'):subscribe('space_change', record)
-            rustybar.item('s2'):subscribe('space_change', record)
-            rustybar.item('plain'):subscribe('space_change', record)
+            local function w(name, space)
+                return rustybar.widget {{ name = name, space = space, on = {{ space_change = function(_, env) record(env) end }} }}
+            end
+            rustybar.bar {{ left = {{ w('s1', 1), w('s2', 2), w('plain') }} }}
             rustybar.add_event('theme', 'AppleThemeChanged')
             rustybar.subscribe({{ 'display_change', 'front_app_switched', 'system_will_sleep', 'system_woke',
                 'volume_change', 'power_source_change', 'wifi_change', 'theme' }}, record)"
@@ -602,15 +630,13 @@ mod tests {
     fn mouse_events_hit_items() {
         let config = format!(
             "{RECORDER}
-            rustybar.bar {{ height = 30 }}
-            local a = rustybar.add('a', {{ position = 'left', width = 50 }})
-            local b = rustybar.add('b', {{ position = 'left', width = 50 }})
-            for _, item in ipairs({{ a, b }}) do
-                item:subscribe({{ 'mouse.entered', 'mouse.exited', 'mouse.scrolled' }}, record)
-                item:on_click(record)
+            local function rec(_, env) record(env) end
+            local function w(name)
+                return rustybar.widget {{ name = name, width = 50, on = {{
+                    ['mouse.entered'] = rec, ['mouse.exited'] = rec, ['mouse.scrolled'] = rec, ['mouse.clicked'] = rec,
+                }} }}
             end
-            rustybar.add('hidden', {{ position = 'left', width = 50 }})
-            rustybar.bar {{ }}"
+            rustybar.bar {{ height = 30, left = {{ w('a'), w('b'), rustybar.widget {{ name = 'hidden', width = 50 }} }} }}"
         );
         let mut f = fixture("mouse", &config);
         f.app.start(0.0);
@@ -657,7 +683,7 @@ mod tests {
 
     #[test]
     fn animations_request_frames() {
-        let mut f = fixture("anim", r#"rustybar.add("a", { width = 0 })"#);
+        let mut f = fixture("anim", r#"rustybar.bar { left = { rustybar.widget { name = "a", width = 0 } } }"#);
         f.app.start(0.0);
         let r = ipc(&mut f.app, Request::Trigger { event: "go".into(), env: BTreeMap::new() });
         assert!(r.ok);
@@ -714,29 +740,31 @@ mod example_config {
         assert!(app.reload(0.0).is_ok());
         app.start(0.0);
         let names: Vec<String> = app.runtime.world.borrow().model.items.iter().map(|i| i.name.clone()).collect();
-        for expected in ["apple", "apple.settings", "space.1", "space.5", "spaces", "front_app", "clock", "battery"] {
-            assert!(names.iter().any(|n| n == expected), "missing {expected}");
-        }
+        // Right-hand items are placed right to left, so `clock` (rightmost) comes before `battery`.
+        let expected =
+            ["group.1", "apple", "space.1", "space.2", "space.3", "space.4", "space.5", "front_app", "clock"];
+        assert_eq!(names[..9], expected);
+        assert_eq!(names[9], "battery");
         let send = |app: &mut App<FakePlatform>, e: PlatformEvent| {
             app.sender().send(Event::Platform(e));
             app.pump(1.0);
         };
         send(&mut app, PlatformEvent::FrontAppSwitched("Finder".into()));
         send(&mut app, PlatformEvent::SpaceChanged);
-        // Clicking the Apple logo opens its popup window.
-        let logo = app.scenes[0].hits.iter().find(|(n, _)| n == "apple").map(|h| h.1).unwrap();
-        let click = MouseEvent {
-            kind: MouseKind::Clicked,
-            location: Point::new(logo.x + 1.0, logo.y + 1.0),
+        // Hovering the clock fades its background in.
+        let clock = app.scenes[0].hits.iter().find(|(n, _)| n == "clock").map(|h| h.1).unwrap();
+        let enter = MouseEvent {
+            kind: MouseKind::Entered,
+            location: Point::new(clock.x + 1.0, clock.y + 1.0),
             button: MouseButton::Left,
             flags: 0,
             delta: 0.0,
         };
-        send(&mut app, PlatformEvent::Mouse(click));
-        assert_eq!(app.scenes.len(), 2);
+        send(&mut app, PlatformEvent::Mouse(enter));
+        assert!(app.runtime.world.borrow().animator.is_active());
         let w = app.runtime.world.borrow();
         assert_eq!(w.model.item("front_app").unwrap().style.label.string, "Finder");
-        assert!(w.animator.is_active());
+        assert!(w.model.item("clock").unwrap().style.background.drawing);
         drop(w);
         let parse: (Option<i64>, bool) = app
             .runtime

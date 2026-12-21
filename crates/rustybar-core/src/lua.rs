@@ -1,16 +1,26 @@
 //! The Lua configuration and plugin API.
 //!
-//! The config file is plain Lua. It gets a `rustybar` module (also `require("rustybar")`):
+//! The config file is plain Lua. It gets a `rustybar` module (also `require("rustybar")`).
+//! Plugins describe widgets; the config decides where they go:
 //!
 //! ```lua
 //! local rb = require("rustybar")
-//! rb.bar { height = 32, color = 0xcc1e1e2e, blur_radius = 30 }
-//! rb.default { label = { font = "SF Pro:Semibold:13" } }
-//! local clock = rb.add("clock", { position = "right" })
-//! rb.every(10, function() clock:set { label = { string = os.date("%H:%M") } } end)
-//! clock:on_click(function(env) rb.exec("open -a Calendar") end)
-//! rb.animate({ curve = "tanh", duration = 0.3 }, function() clock:set { width = 80 } end)
+//! local clock = rb.widget {
+//!   name = "clock",
+//!   every = 10,
+//!   update = function(self) self:set { label = { string = os.date("%H:%M") } } end,
+//!   on = { ["mouse.clicked"] = function(self, env) rb.exec("open -a Calendar") end },
+//! }
+//! rb.bar {
+//!   height = 32,
+//!   style = { label = { font = "SF Pro:Semibold:13" } },
+//!   right = { rb.group { background = { color = 0xff313244 }, clock } },
+//! }
 //! ```
+//!
+//! See [`tree`] for how the tree becomes items.
+
+mod tree;
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -19,7 +29,7 @@ use std::rc::Rc;
 use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Variadic};
 
 use crate::anim::Curve;
-use crate::model::{ItemKind, ModelError, Target};
+use crate::model::{ModelError, Target};
 use crate::value::{Leaf, Value};
 use crate::world::{Effect, Subscription, World, log};
 
@@ -75,18 +85,13 @@ pub fn flatten(table: &Table, prefix: &str, out: &mut Vec<(String, Value)>) -> m
     Ok(())
 }
 
-fn props(table: Option<Table>) -> mlua::Result<Vec<(String, Value)>> {
-    let mut out = Vec::new();
-    if let Some(t) = table {
-        flatten(&t, "", &mut out)?;
-    }
-    // `position` first: it decides which display and container the rest applies to.
-    out.sort_by_key(|(k, _)| k != "position");
-    Ok(out)
-}
-
-fn apply(world: &Shared, target: &Target, table: Option<Table>) -> mlua::Result<()> {
-    for (path, value) in props(table)? {
+fn apply(world: &Shared, target: &Target, table: &Table) -> mlua::Result<()> {
+    let mut props = Vec::new();
+    flatten(table, "", &mut props)?;
+    for (path, value) in props {
+        if *target != Target::Bar {
+            tree::check_path(&path)?;
+        }
         world.borrow_mut().set_prop(target, &path, &value).map_err(lua_err)?;
     }
     Ok(())
@@ -101,10 +106,10 @@ fn event_names(v: mlua::Value) -> mlua::Result<Vec<String>> {
     }
 }
 
-fn subscribe(world: &Shared, item: Option<&str>, events: Vec<String>, func: Function) -> mlua::Result<()> {
+fn subscribe(world: &Shared, events: Vec<String>, func: Function) -> mlua::Result<()> {
     let mut w = world.borrow_mut();
     for event in events {
-        w.subscriptions.push(Subscription { event, item: item.map(str::to_owned), func: func.clone() });
+        w.subscriptions.push(Subscription { event, item: None, func: func.clone() });
     }
     Ok(())
 }
@@ -112,12 +117,11 @@ fn subscribe(world: &Shared, item: Option<&str>, events: Vec<String>, func: Func
 fn target_of(name: &str) -> Target {
     match name {
         "bar" => Target::Bar,
-        "default" => Target::Default,
         _ => Target::Item(name.to_owned()),
     }
 }
 
-/// A handle to an item, returned by `rustybar.add` and friends.
+/// A handle to a placed item: `self` in widget callbacks, or `rustybar.item(name)`.
 #[derive(Clone)]
 pub struct ItemHandle {
     name: String,
@@ -130,18 +134,10 @@ impl UserData for ItemHandle {
     }
 
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("set", |_, this, table: Table| {
-            apply(&this.world, &Target::Item(this.name.clone()), Some(table))
-        });
+        methods.add_method("set", |_, this, table: Table| apply(&this.world, &Target::Item(this.name.clone()), &table));
         methods.add_method("get", |lua, this, path: String| {
             let v = this.world.borrow_mut().model.get(&Target::Item(this.name.clone()), &path).map_err(lua_err)?;
             to_lua(lua, &v)
-        });
-        methods.add_method("subscribe", |_, this, (events, func): (mlua::Value, Function)| {
-            subscribe(&this.world, Some(&this.name), event_names(events)?, func)
-        });
-        methods.add_method("on_click", |_, this, func: Function| {
-            subscribe(&this.world, Some(&this.name), vec!["mouse.clicked".to_owned()], func)
         });
         methods.add_method("remove", |_, this, ()| this.world.borrow_mut().remove_item(&this.name).map_err(lua_err));
     }
@@ -166,29 +162,35 @@ impl Runtime {
         let rb = lua.create_table()?;
         let mut api: Vec<(&str, mlua::Result<Function>)> = Vec::new();
 
-        let w = self.world.clone();
-        api.push(("bar", lua.create_function(move |_, t: Table| apply(&w, &Target::Bar, Some(t)))));
+        api.push(("widget", lua.create_function(|_, t: Table| tree::Widget::parse(&t))));
 
-        let w = self.world.clone();
-        api.push(("default", lua.create_function(move |_, t: Table| apply(&w, &Target::Default, Some(t)))));
+        api.push((
+            "extend",
+            lua.create_function(|_, (spec, partial): (mlua::Value, mlua::Value)| {
+                let base = tree::widget_arg(&spec, "the first argument")?;
+                Ok(base.merge(tree::widget_arg(&partial, "the second argument")?))
+            }),
+        ));
+
+        api.push(("group", lua.create_function(|_, t: Table| tree::Group::parse(&t))));
 
         let w = self.world.clone();
         api.push((
-            "add",
-            lua.create_function(move |_, (name, t): (String, Option<Table>)| {
-                w.borrow_mut().add_item(&name, ItemKind::Item).map_err(lua_err)?;
-                apply(&w, &Target::Item(name.clone()), t)?;
-                Ok(ItemHandle { name, world: w.clone() })
+            "bar",
+            lua.create_function(move |lua, t: Table| {
+                if std::mem::replace(&mut w.borrow_mut().bar_built, true) {
+                    return Err(mlua::Error::runtime("rustybar.bar can only be called once"));
+                }
+                tree::build(lua, &w, tree::BarSpec::parse(&t)?)
             }),
         ));
 
         let w = self.world.clone();
         api.push((
-            "bracket",
-            lua.create_function(move |_, (name, members, t): (String, Vec<String>, Option<Table>)| {
-                w.borrow_mut().add_item(&name, ItemKind::Bracket { members }).map_err(lua_err)?;
-                apply(&w, &Target::Item(name.clone()), t)?;
-                Ok(ItemHandle { name, world: w.clone() })
+            "reload",
+            lua.create_function(move |_, ()| {
+                w.borrow_mut().effects.push(Effect::Reload);
+                Ok(())
             }),
         ));
 
@@ -208,10 +210,7 @@ impl Runtime {
         ));
 
         let w = self.world.clone();
-        api.push((
-            "set",
-            lua.create_function(move |_, (name, t): (String, Table)| apply(&w, &target_of(&name), Some(t))),
-        ));
+        api.push(("set", lua.create_function(move |_, (name, t): (String, Table)| apply(&w, &target_of(&name), &t))));
 
         let w = self.world.clone();
         api.push((
@@ -226,7 +225,7 @@ impl Runtime {
         api.push((
             "subscribe",
             lua.create_function(move |_, (events, func): (mlua::Value, Function)| {
-                subscribe(&w, None, event_names(events)?, func)
+                subscribe(&w, event_names(events)?, func)
             }),
         ));
 
@@ -403,52 +402,41 @@ mod tests {
     }
 
     #[test]
-    fn bar_default_and_items() {
+    fn handles_set_and_get() {
         let rt = rt();
         rt.exec(
             r#"
             local rb = require("rustybar")
-            rb.bar { height = 40, color = 0xff112233, ["padding_left"] = 5 }
-            rb.default { label = { color = 0xff00ff00, font = "Menlo:Bold:12" } }
-            local a = rb.add("a", { position = "left", label = { string = "hi" } })
+            rb.bar { left = { rb.widget { name = "a", label = { string = "hi" } }, rb.widget { name = "b" } } }
+            local a = rb.item("a")
             assert(a.name == "a")
             assert(a:get("label.string") == "hi")
-            assert(a:get("label.color") == 0xff00ff00)
-            rb.add("b")
             rb.set("b", { width = 12.5 })
             assert(rb.get("b", "width") == 12.5)
+            rb.set("bar", { hidden = true, height = 40, position = "bottom" })
             assert(rb.get("bar", "height") == 40)
-            assert(rb.get("default", "width") == nil)
-            rb.set("bar", { hidden = true })
-            rb.set("default", { drawing = false })
-            assert(rb.item("b"):get("drawing") == true)
-            rb.bracket("group", { "a", "b" }, { background = { color = 0xff000000 } })
-            rb.bracket("plain", { "a" })
+            a:set { ["label.color"] = 0xff00ff00 }
+            assert(a:get("label.color") == 0xff00ff00)
             rb.item("b"):remove()
-            rb.remove("plain")
             "#,
             "test",
         )
         .unwrap();
         let w = rt.world.borrow();
-        assert_eq!(w.model.bar.height, 40.0);
-        assert_eq!(w.model.bar.color, Color(0xff112233));
-        assert_eq!(w.model.bar.padding_left, 5.0);
         assert!(w.model.bar.hidden);
-        assert!(!w.model.defaults.drawing);
-        assert_eq!(w.model.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["a", "group"]);
-        assert_eq!(w.model.item("a").unwrap().style.label.font.family, "Menlo");
+        assert_eq!(w.model.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["a"]);
     }
 
     #[test]
     fn api_errors() {
         let rt = rt();
-        rt.exec(r#"rustybar.add("a")"#, "t").unwrap();
-        assert!(err(&rt, r#"rustybar.add("a")"#).contains("item 'a' already exists"));
-        assert!(err(&rt, r#"rustybar.bracket("a", {})"#).contains("already exists"));
+        rt.exec(r#"rustybar.bar { left = { rustybar.widget { name = "a" } } }"#, "t").unwrap();
         assert!(err(&rt, r#"rustybar.item("zz")"#).contains("no item named 'zz'"));
         assert!(err(&rt, r#"rustybar.remove("zz")"#).contains("no item named"));
         assert!(err(&rt, r#"rustybar.set("a", { nope = 1 })"#).contains("unknown property 'nope'"));
+        assert!(err(&rt, r#"rustybar.set("a", { position = "left" })"#).contains("'position' is decided by"));
+        assert!(err(&rt, r#"rustybar.set("a", { popup = { drawing = true } })"#).contains("popups are not supported"));
+        assert!(err(&rt, r#"rustybar.set("default", { width = 1 })"#).contains("no item named 'default'"));
         assert!(err(&rt, r#"rustybar.get("a", "nope")"#).contains("unknown property"));
         assert!(err(&rt, r#"rustybar.item("a"):get("nope")"#).contains("unknown property"));
         assert!(err(&rt, r#"rustybar.set("a", { [1] = 2 })"#).contains("property names must be strings, got integer"));
@@ -460,6 +448,10 @@ mod tests {
             err(&rt, r#"rustybar.animate({ curve = "wobble" }, function() end)"#).contains("invalid value for 'curve'")
         );
         assert!(err(&rt, r#"rustybar.item("a"):remove(); rustybar.item("a")"#).contains("no item"));
+        assert!(err(&rt, r#"rustybar.bar {}"#).contains("rustybar.bar can only be called once"));
+        for removed in ["add", "default", "bracket"] {
+            assert!(err(&rt, &format!("rustybar.{removed}('x')")).contains("attempt to call a nil value"));
+        }
     }
 
     #[test]
@@ -488,10 +480,14 @@ mod tests {
         rt.exec(
             r#"
             seen = {}
-            local a = rustybar.add("a")
-            a:subscribe("space_change", function(env) table.insert(seen, env.event .. ":" .. env.item .. ":" .. tostring(env.extra)) end)
-            a:subscribe({ "x", "y" }, function(env) table.insert(seen, env.event) end)
-            a:on_click(function(env) table.insert(seen, "click:" .. env.button) end)
+            rustybar.bar { left = { rustybar.widget {
+                name = "a",
+                on = {
+                    space_change = function(self, env) table.insert(seen, env.event .. ":" .. env.item .. ":" .. tostring(env.extra)) end,
+                    y = function(self, env) table.insert(seen, env.event) end,
+                    ["mouse.clicked"] = function(self, env) table.insert(seen, "click:" .. env.button .. ":" .. self.name) end,
+                },
+            } } }
             rustybar.subscribe("space_change", function(env) table.insert(seen, "global:" .. tostring(env.item)) end)
             rustybar.subscribe("boom", function() error("kaboom") end)
             "#,
@@ -505,7 +501,7 @@ mod tests {
         rt.dispatch("mouse.clicked", Some("other"), &click);
         rt.dispatch("boom", None, &|_| vec![]);
         let seen: Vec<String> = rt.lua.globals().get("seen").unwrap();
-        assert_eq!(seen, ["space_change:a:a", "global:nil", "y", "click:left"]);
+        assert_eq!(seen, ["space_change:a:a", "global:nil", "y", "click:left:a"]);
     }
 
     #[test]
@@ -522,6 +518,7 @@ mod tests {
             rustybar.exec("echo hi", function(out, status) end)
             rustybar.trigger("custom", { a = 1, b = "two" })
             rustybar.trigger("bare")
+            rustybar.reload()
             rustybar.add_event("theme", "AppleInterfaceThemeChangedNotification")
             rustybar.add_event("plain")
             "#,
@@ -534,6 +531,7 @@ mod tests {
         assert!(matches!(&w.effects[1], Effect::Exec { callback: Some(_), .. }));
         assert!(matches!(&w.effects[2], Effect::Trigger { event, env } if event == "custom" && env.len() == 2));
         assert!(matches!(&w.effects[3], Effect::Trigger { env, .. } if env.is_empty()));
+        assert!(matches!(&w.effects[4], Effect::Reload));
         assert_eq!(w.event_for_notification("AppleInterfaceThemeChangedNotification"), Some("theme".into()));
         assert_eq!(w.custom_events.get("plain"), Some(&None));
     }
@@ -543,7 +541,8 @@ mod tests {
         let rt = rt();
         rt.exec(
             r#"
-            local a = rustybar.add("a", { width = 0 })
+            rustybar.bar { left = { rustybar.widget { name = "a", width = 0 } } }
+            local a = rustybar.item("a")
             rustybar.animate({ curve = "linear", duration = 2 }, function()
                 a:set { width = 100, label = { string = "now" } }
             end)

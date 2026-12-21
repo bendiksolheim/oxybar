@@ -1,18 +1,18 @@
 -- The name of the frontmost application.
 local rb = require("rustybar")
+local theme = require("theme")
 
-local M = {}
-
-function M.setup()
-  local app = rb.add("front_app", {
-    position = "left",
+return function(opts)
+  opts = opts or {}
+  return rb.widget {
+    name = opts.name or "front_app",
     padding_left = 10,
     icon = { drawing = false },
-    label = { font = "SF Pro:Bold:13" },
-  })
-  app:subscribe("front_app_switched", function(env)
-    app:set { label = { string = env.app } }
-  end)
+    label = { font = theme.fonts.bold },
+    on = {
+      front_app_switched = function(self, env)
+        self:set { label = { string = env.app } }
+      end,
+    },
+  }
 end
-
-return M

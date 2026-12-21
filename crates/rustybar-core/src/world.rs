@@ -26,8 +26,16 @@ pub struct Subscription {
 /// Work the event loop must do on behalf of Lua.
 #[derive(Debug)]
 pub enum Effect {
-    Exec { cmd: String, callback: Option<Function> },
-    Trigger { event: String, env: Vec<(String, Value)> },
+    Exec {
+        cmd: String,
+        callback: Option<Function>,
+    },
+    Trigger {
+        event: String,
+        env: Vec<(String, Value)>,
+    },
+    /// Reload the config (`rustybar.reload()`).
+    Reload,
 }
 
 #[derive(Debug, Default)]
@@ -45,6 +53,8 @@ pub struct World {
     pub displays: Vec<Display>,
     /// The model changed since the last render.
     pub dirty: bool,
+    /// `rustybar.bar` has run.
+    pub bar_built: bool,
 }
 
 impl World {
