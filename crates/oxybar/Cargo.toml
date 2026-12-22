@@ -6,8 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-oxybar-core = { version = "0.1.0", path = "../oxybar-core" }
-oxybar-macos = { version = "0.1.0", path = "../oxybar-macos" }
+oxybar-core = { path = "../oxybar-core" }
+oxybar-macos = { path = "../oxybar-macos" }
 
 [lints]
 workspace = true

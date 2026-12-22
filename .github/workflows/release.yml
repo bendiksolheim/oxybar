@@ -1,0 +1,103 @@
+name: release
+
+# Pushing a tag releases: `just release` bumps the version, waits for main's CI and pushes
+# vX.Y.Z. This workflow runs the checks again, builds the binary, creates the GitHub release with
+# generated notes and updates the formula in bendiksolheim/homebrew-tap.
+#
+# Repository secret needed (Settings → Secrets and variables → Actions):
+#   HOMEBREW_TAP_TOKEN  fine-grained token with Contents: read and write on homebrew-tap
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TARGET: aarch64-apple-darwin
+
+jobs:
+  # A tag that isn't the version in Cargo.toml stops here, before anything is built.
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$TAG" != "v$version" ]]; then
+            echo "::error::Tag '$TAG' must be vX.Y.Z and match the version in Cargo.toml ($version)"
+            exit 1
+          fi
+
+  # Same gate as main. A red commit is never released, even when the tag was pushed by hand.
+  ci:
+    needs: tag
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: ci
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - run: cargo build --release --locked -p oxybar --target "$TARGET"
+      - name: Package
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          "target/$TARGET/release/oxybar" --version | grep -qx "oxybar ${TAG#v}"
+          mkdir -p dist package
+          cp "target/$TARGET/release/oxybar" LICENSE package/
+          tar -czf "dist/oxybar-$TAG-$TARGET.tar.gz" -C package .
+          scripts/homebrew-formula.sh "${TAG#v}" "dist/oxybar-$TAG-$TARGET.tar.gz" > oxybar.rb
+          (cd dist && shasum -a 256 ./*.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: formula
+          path: oxybar.rb
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --verify-tag
+
+  # Last, so the formula never points at a release that isn't there.
+  homebrew:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: bendiksolheim/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: formula
+          path: Formula
+      - env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/oxybar.rb
+          # Nothing to commit when the job is re-run after a successful push.
+          git diff --cached --quiet && exit 0
+          git commit -m "oxybar ${TAG#v}"
+          git push

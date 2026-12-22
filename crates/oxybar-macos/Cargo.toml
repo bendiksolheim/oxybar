@@ -14,7 +14,7 @@ objc2-core-graphics = "0.3.2"
 objc2-core-text = "0.3.2"
 objc2-foundation = "0.3.2"
 objc2-quartz-core = "0.3.2"
-oxybar-core = { version = "0.1.0", path = "../oxybar-core" }
+oxybar-core = { path = "../oxybar-core" }
 
 [lints]
 workspace = true
