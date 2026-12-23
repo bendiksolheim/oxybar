@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
+use std::time::Instant;
 
 use mlua::Function;
 
@@ -16,7 +17,7 @@ use crate::lua::Runtime;
 use crate::platform::Platform;
 use crate::scene::{WindowScene, build, diff};
 use crate::value::Value;
-use crate::world::{Effect, log};
+use crate::world::Effect;
 
 /// How often animations advance.
 pub const FRAME_INTERVAL: f64 = 1.0 / 60.0;
@@ -78,14 +79,24 @@ impl<P: Platform> App<P> {
     pub fn start(&mut self, now: f64) -> Option<f64> {
         self.last_check = now;
         self.refresh_displays();
-        if let Err(e) = self.reload(now) {
-            log(&e);
-        }
+        let _ = self.reload(now);
         self.pump(now)
     }
 
-    /// Replaces the Lua runtime with a fresh one running the config file. On error the old one stays.
+    /// Loads the config and logs how it went, including how long it took.
     pub fn reload(&mut self, now: f64) -> Result<(), String> {
+        let started = Instant::now();
+        let result = self.load(now);
+        let elapsed = started.elapsed();
+        match &result {
+            Ok(()) => tracing::info!(?elapsed, "config loaded"),
+            Err(e) => tracing::error!(?elapsed, "{e}"),
+        }
+        result
+    }
+
+    /// Replaces the Lua runtime with a fresh one running the config file. On error the old one stays.
+    fn load(&mut self, now: f64) -> Result<(), String> {
         let Some(path) = self.config.clone() else {
             return Err("no config file found; running with an empty bar".to_owned());
         };
@@ -120,7 +131,7 @@ impl<P: Platform> App<P> {
         }
         self.process_effects();
         if std::mem::take(&mut self.reload_requested) {
-            self.reload_and_log(now);
+            let _ = self.reload(now);
         }
         self.check_config(now);
         self.runtime.world.borrow_mut().step_animations(now);
@@ -139,14 +150,7 @@ impl<P: Platform> App<P> {
         self.last_check = now;
         let changed = self.config.as_deref().is_some_and(|p| stamp(p) != self.stamp);
         if changed {
-            self.reload_and_log(now);
-        }
-    }
-
-    fn reload_and_log(&mut self, now: f64) {
-        match self.reload(now) {
-            Ok(()) => log("config reloaded"),
-            Err(e) => log(&e),
+            let _ = self.reload(now);
         }
     }
 
@@ -276,7 +280,7 @@ impl<P: Platform> App<P> {
                 }
             }
         }
-        log("too many chained triggers; dropping the rest");
+        tracing::warn!("too many chained triggers; dropping the rest");
         self.runtime.world.borrow_mut().effects.clear();
     }
 
@@ -323,8 +327,8 @@ mod tests {
     use crate::geometry::Point;
     use crate::model::Target;
     use crate::platform::{LayerChange, WindowChange};
-    use crate::testutil::FakePlatform;
-    use std::time::{Duration, Instant};
+    use crate::testutil::{FakePlatform, logs};
+    use std::time::Duration;
 
     struct Fixture {
         dir: PathBuf,
@@ -497,6 +501,18 @@ mod tests {
         std::fs::remove_file(plugins.join("unused.lua")).unwrap();
         assert!(reloads(5.0));
         assert!(!reloads(6.0));
+    }
+
+    #[test]
+    fn loading_the_config_is_logged() {
+        let mut f = fixture("log", &bar("a"));
+        let out = logs(None, || assert!(f.app.start(0.0).is_some()));
+        assert!(out.contains(" INFO oxybar_core::app: config loaded elapsed="), "{out}");
+
+        std::fs::write(f.dir.join("init.lua"), "this is not lua").unwrap();
+        let out = logs(None, || assert!(!ipc(&mut f.app, Request::Reload).ok));
+        assert!(out.contains("ERROR oxybar_core::app: config error: "), "{out}");
+        assert!(out.contains(" elapsed="), "{out}");
     }
 
     #[test]

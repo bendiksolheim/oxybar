@@ -1,10 +1,11 @@
 //! Entry point: parse arguments, then either run the bar or act as a client.
 //! Only wiring lives here; this file is exempt from the coverage requirement.
 
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use oxybar_core::cli::{self, Cli};
-use oxybar_core::config;
+use oxybar_core::{config, logging};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -19,6 +20,9 @@ fn main() -> ExitCode {
             return ExitCode::from(code as u8);
         }
         Ok(Cli::Daemon { config }) => {
+            let ansi = std::io::stderr().is_terminal();
+            let subscriber = logging::subscriber(env("RUST_LOG").as_deref(), ansi, std::io::stderr);
+            tracing::subscriber::set_global_default(subscriber).expect("logging is set up once");
             let config = config::find_config(&name, config.as_deref(), &env);
             if let Err(e) = oxybar_macos::run(&name, config) {
                 eprintln!("{name}: {e}");

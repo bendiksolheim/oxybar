@@ -31,7 +31,7 @@ use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataFields, UserDataM
 use crate::anim::Curve;
 use crate::model::{ModelError, Target};
 use crate::value::{Leaf, Value};
-use crate::world::{Effect, Subscription, World, log};
+use crate::world::{Effect, Subscription, World};
 
 pub type Shared = Rc<RefCell<World>>;
 
@@ -296,7 +296,7 @@ impl Runtime {
             "log",
             lua.create_function(|_, args: Variadic<mlua::Value>| {
                 let parts: Vec<String> = args.iter().map(|v| v.to_string().unwrap_or_default()).collect();
-                log(&parts.join(" "));
+                tracing::info!(target: "lua", "{}", parts.join(" "));
                 Ok(())
             }),
         ));
@@ -335,7 +335,7 @@ impl Runtime {
     /// Calls a Lua callback, logging (not propagating) errors so one bad plugin can't stop the bar.
     pub fn call(&self, func: &Function, args: impl mlua::IntoLuaMulti) {
         if let Err(e) = func.call::<MultiValue>(args) {
-            log(&format!("lua error: {e}"));
+            tracing::error!("lua error: {e}");
         }
     }
 
@@ -551,17 +551,15 @@ mod tests {
         std::fs::write(dir.join("plugins/hello.lua"), "return { greet = function() return 'hi' end }").unwrap();
         let rt = Runtime::new(Some(&dir)).unwrap();
         rt.world.borrow_mut().displays = vec![display(4, 1, 0.0)];
-        rt.exec(
-            r#"
+        let config = r#"
             local d = oxybar.displays()
             assert(#d == 1 and d[1].id == 4 and d[1].main == true and d[1].width == 1000)
             assert(require("plugins.hello").greet() == "hi")
             assert(oxybar.config_dir ~= nil)
-            oxybar.log("hello", 1, nil, {}, true)
-            "#,
-            "t",
-        )
-        .unwrap();
+            oxybar.log("hello", 1, nil, true)
+            "#;
+        let out = crate::testutil::logs(None, || rt.exec(config, "t").unwrap());
+        assert!(out.ends_with("INFO lua: hello 1 nil true\n"), "{out}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

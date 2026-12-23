@@ -9,6 +9,7 @@ pub mod event;
 pub mod geometry;
 pub mod ipc;
 pub mod layout;
+pub mod logging;
 pub mod lua;
 pub mod model;
 pub mod platform;

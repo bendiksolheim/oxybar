@@ -21,6 +21,7 @@ A macOS menu bar replacement in Rust, modelled on SketchyBar (see `NOTES-bar-arc
   - `anim`, `timers`, `world`: the animator, timers and shared mutable state.
   - `lua`: the Lua API (`require("oxybar")`). `lua/tree.rs` turns the declarative `rb.bar { ... }` tree of widgets and groups into the flat item list.
   - `app`: the event loop. The platform calls `App::pump(now)` and sleeps until the deadline it returns.
+  - `logging`: the `tracing` subscriber.
   - `ipc`, `cli`, `config`, `process`, `event`: the socket protocol, CLI client, file lookup, child processes and event types.
 - `crates/oxybar-macos`: the `Platform` implementation (`MacPlatform`), event sources and the Carbon run loop.
 - `crates/oxybar`: `main.rs` only. It is a separate package because cargo forbids the cycle core ← macos ← core-binary.
@@ -33,6 +34,7 @@ A macOS menu bar replacement in Rust, modelled on SketchyBar (see `NOTES-bar-arc
 - Config and plugins are Lua (`mlua`, Lua 5.4, vendored). The config is `~/.config/<binary name>/init.lua` (or `$XDG_CONFIG_HOME`), hot-reloaded when any Lua file in its directory is edited, added or removed (`config::stamp` polls modification times once a second). A broken config keeps the previous bar.
 - The CLI client is only for message passing and triggering events (`trigger`, `reload`, `exit`), over a Unix socket that carries one JSON line each way. It never changes the bar directly: outsiders `trigger` events and Lua handlers decide what changes. (A `set` command existed and was removed for this reason; don't add it or anything like it back. A read-only `query` command was also removed: Lua handlers read state directly.)
 - Animations come from the core's own tween engine, stepped at 60 Hz while active. Core Animation's own animations are disabled.
+- Logging is `tracing` + `tracing-subscriber`, to stderr (Homebrew sends it to `var/log/oxybar.log`). The level is `info` unless `RUST_LOG` says otherwise. Put data in fields (`info!(?elapsed, "config loaded")`), not in the message. `oxybar.log` in Lua logs at `info` with the target `lua`. CLI errors stay plain `eprintln!`. In tests, `testutil::logs` captures the output.
 - Scope for the first version: items, groups and popups. Popups exist in the core but are kept out of the Lua API until it stabilizes; they will be added back. Graphs, sliders and menu-bar aliases are deferred.
 
 ## Commands

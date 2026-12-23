@@ -8,11 +8,6 @@ use crate::platform::Display;
 use crate::timers::Timers;
 use crate::value::Value;
 
-/// Writes a log line to stderr.
-pub fn log(msg: &str) {
-    eprintln!("oxybar: {msg}");
-}
-
 #[derive(Debug, Clone)]
 pub struct Subscription {
     pub event: String,
@@ -164,6 +159,5 @@ mod tests {
         assert_eq!(w.subscribers("x", None).len(), 2);
         assert_eq!(w.subscribers("x", Some("a")).len(), 1);
         assert_eq!(w.subscribers("y", Some("a")).len(), 0);
-        log("test log line");
     }
 }

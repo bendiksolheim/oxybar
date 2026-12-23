@@ -58,3 +58,17 @@ impl Platform for FakePlatform {
 pub fn waker() -> Waker {
     std::sync::Arc::new(|| {})
 }
+
+/// Runs `f` and returns what it logged on this thread.
+pub fn logs(filter: Option<&str>, f: impl FnOnce()) -> String {
+    use tracing_subscriber::fmt::MakeWriter;
+    // tracing caches whether anyone wants a log call when it is first reached, possibly by another
+    // test's thread that has no subscriber. A global one that wants everything (and discards it)
+    // keeps that answer from being "no". Only the first call sets it.
+    let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
+    // The subscriber's writer must be 'static; leaking a few bytes in a test is the simplest way.
+    let out: &'static std::sync::Mutex<Vec<u8>> = Box::leak(Box::default());
+    let subscriber = crate::logging::subscriber(filter, false, move || out.make_writer());
+    tracing::subscriber::with_default(subscriber, f);
+    String::from_utf8(out.lock().unwrap().clone()).unwrap()
+}

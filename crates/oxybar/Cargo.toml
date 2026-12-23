@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 oxybar-core = { path = "../oxybar-core" }
 oxybar-macos = { path = "../oxybar-macos" }
+tracing = "0.1.45"
 
 [lints]
 workspace = true
