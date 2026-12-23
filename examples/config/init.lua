@@ -1,6 +1,6 @@
 -- OxyBar example configuration.
 -- Copy this folder to ~/.config/oxybar/ (or run with --config path/to/init.lua).
--- The file is plain Lua and is reloaded automatically when it changes.
+-- The file is plain Lua. The bar reloads when any Lua file in this folder changes.
 --
 -- Plugins describe how a widget looks and behaves; this file decides where each one goes.
 

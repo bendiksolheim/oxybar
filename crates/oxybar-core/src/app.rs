@@ -4,11 +4,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
-use std::time::SystemTime;
 
 use mlua::Function;
 
-use crate::config::stamp;
+use crate::config::{Stamp, stamp};
 use crate::event::{Event, EventSender, MouseEvent, MouseKind, PlatformEvent, Waker, modifier_names};
 use crate::geometry::Rect;
 use crate::ipc::{Request, Response};
@@ -21,7 +20,7 @@ use crate::world::{Effect, log};
 
 /// How often animations advance.
 pub const FRAME_INTERVAL: f64 = 1.0 / 60.0;
-/// How often the config file is checked for edits.
+/// How often the config directory is checked for edits.
 pub const RELOAD_INTERVAL: f64 = 1.0;
 /// Runs `oxybar.exec` commands.
 const SHELL: &str = "/bin/sh";
@@ -31,7 +30,7 @@ const MAX_EFFECT_ROUNDS: usize = 64;
 pub struct App<P: Platform> {
     pub platform: P,
     config: Option<PathBuf>,
-    stamp: Option<SystemTime>,
+    stamp: Stamp,
     last_check: f64,
     runtime: Runtime,
     scenes: Vec<WindowScene>,
@@ -51,7 +50,7 @@ impl<P: Platform> App<P> {
         App {
             platform,
             config,
-            stamp: None,
+            stamp: Stamp::new(),
             last_check: 0.0,
             runtime: Runtime::new(None).expect("creating an empty Lua runtime"),
             scenes: Vec::new(),
@@ -468,6 +467,36 @@ mod tests {
         assert_eq!(ipc(&mut f.app, Request::Reload), Response::ok());
         std::fs::remove_file(&path).unwrap();
         assert!(f.app.reload(0.0).unwrap_err().starts_with("cannot read"));
+    }
+
+    #[test]
+    fn hot_reload_watches_the_whole_config_directory() {
+        let mut f = fixture("reloaddir", "require('plugins.a')");
+        let plugins = f.dir.join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(plugins.join("a.lua"), bar("a")).unwrap();
+        f.app.start(0.0);
+        f.app.platform.take();
+
+        // An edited plugin takes effect.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(plugins.join("a.lua"), bar("b")).unwrap();
+        f.app.pump(1.0);
+        assert_eq!(layer_keys(&f.app.platform.take()), ["item:a", "item:b"]);
+
+        // So does adding or removing a file, even one the config doesn't use. Nothing else reloads.
+        let mut reloads = |now: f64| {
+            let before = std::rc::Rc::downgrade(&f.app.runtime.world);
+            f.app.pump(now);
+            !std::ptr::eq(before.as_ptr(), std::rc::Rc::as_ptr(&f.app.runtime.world))
+        };
+        assert!(!reloads(2.0));
+        std::fs::write(plugins.join("unused.lua"), "").unwrap();
+        assert!(reloads(3.0));
+        assert!(!reloads(4.0));
+        std::fs::remove_file(plugins.join("unused.lua")).unwrap();
+        assert!(reloads(5.0));
+        assert!(!reloads(6.0));
     }
 
     #[test]
