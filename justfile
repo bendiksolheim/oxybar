@@ -5,12 +5,19 @@ cov_scope := "--workspace --all-features --exclude oxybar-macos --exclude oxybar
 
 default: check
 
-# fmt check, clippy, tests and the 100 % line-coverage gate
-check:
+# Everything CI checks
+check: check-core check-macos
+
+# fmt check, then clippy, tests and the 100 % line-coverage gate for the core. Runs on Linux too
+check-core:
     cargo fmt --all --check
-    cargo clippy --workspace --all-targets --all-features -- -D warnings
-    cargo test --workspace --all-features
+    cargo clippy -p oxybar-core --all-targets --all-features -- -D warnings
+    cargo test -p oxybar-core --all-features
     just cov
+
+# clippy for the crates that need macOS. They have no tests (see CLAUDE.md)
+check-macos:
+    cargo clippy -p oxybar-macos -p oxybar --all-targets --all-features -- -D warnings
 
 fmt:
     cargo fmt --all

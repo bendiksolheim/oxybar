@@ -4,8 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  # The release workflow runs these checks before it publishes anything.
-  workflow_call:
 
 permissions:
   contents: read
@@ -14,8 +12,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
-    runs-on: macos-latest
+  # Everything that doesn't need macOS, which is all the tests.
+  core:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       # Installs the toolchain and components pinned in rust-toolchain.toml.
@@ -24,15 +23,21 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just,cargo-llvm-cov
-      - run: just check
+      - run: just check-core
 
-  build:
-    runs-on: macos-latest
+  # The only macOS job, because macOS runners are scarce. Intel ones are easier to get than Apple
+  # Silicon, so this cross-compiles.
+  macos:
+    runs-on: macos-26-intel
+    env:
+      CARGO_BUILD_TARGET: aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
+      - run: rustup target add "$CARGO_BUILD_TARGET"
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
           tool: just
+      - run: just check-macos
       - run: just build
