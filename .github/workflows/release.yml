@@ -1,7 +1,7 @@
 name: release
 
 # Pushing a tag releases: `just release` bumps the version, waits for main's CI and pushes
-# vX.Y.Z. This workflow runs the checks again, builds the binary, creates the GitHub release with
+# vX.Y.Z. This workflow checks that CI passed, builds the binary, creates the GitHub release with
 # generated notes and updates the formula in bendiksolheim/homebrew-tap.
 #
 # Repository secret needed (Settings → Secrets and variables → Actions):
@@ -18,9 +18,13 @@ env:
   TARGET: aarch64-apple-darwin
 
 jobs:
-  # A tag that isn't the version in Cargo.toml stops here, before anything is built.
+  # Stops a tag that isn't the version in Cargo.toml, or whose commit hasn't passed CI on main,
+  # before anything is built. A red commit is never released, even when the tag was pushed by hand.
   tag:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
       - env:
@@ -31,24 +35,31 @@ jobs:
             echo "::error::Tag '$TAG' must be vX.Y.Z and match the version in Cargo.toml ($version)"
             exit 1
           fi
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$(git rev-parse HEAD)"
+          passed="$(gh run list -w ci.yml -e push -b main -c "$sha" -s success --json databaseId -q length)"
+          if [[ "$passed" == 0 ]]; then
+            echo "::error::CI has not passed on main for $sha. Once it has, re-run this workflow"
+            exit 1
+          fi
 
-  # Same gate as main. A red commit is never released, even when the tag was pushed by hand.
-  ci:
-    needs: tag
-    uses: ./.github/workflows/ci.yml
-
+  # Cross-compiles on Intel, like the macos job in ci.yml.
   build:
-    needs: ci
-    runs-on: macos-latest
+    needs: tag
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
+      - run: rustup target add "$TARGET"
       - run: cargo build --release --locked -p oxybar --target "$TARGET"
       - name: Package
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          "target/$TARGET/release/oxybar" --version | grep -qx "oxybar ${TAG#v}"
+          # An Intel runner can't run the binary, so only check what it was built for.
+          [[ "$(lipo -archs "target/$TARGET/release/oxybar")" == arm64 ]]
           mkdir -p dist package
           cp "target/$TARGET/release/oxybar" LICENSE package/
           tar -czf "dist/oxybar-$TAG-$TARGET.tar.gz" -C package .
