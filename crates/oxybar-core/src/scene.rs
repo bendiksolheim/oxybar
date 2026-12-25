@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 
 use crate::geometry::Rect;
 use crate::layout::{BarLayout, ItemLayout, TextLayout};
-use crate::model::Model;
+use crate::model::{Item, Model};
 use crate::platform::{DrawOp, LayerChange, WindowChange, WindowKey, WindowProps};
-use crate::style::{Background, ItemStyle, Text};
+use crate::style::Background;
+use crate::view::Text;
 
 /// SketchyBar's popup level, and the level used when popups are not topmost.
 pub const POPUP_LEVEL: i32 = 101;
@@ -43,14 +44,14 @@ fn rect_op(rect: Rect, bg: &Background) -> DrawOp {
 
 fn text_ops(text: &Text, layout: &TextLayout, ops: &mut Vec<DrawOp>) {
     if let Some(bg) = layout.background {
-        ops.push(rect_op(bg, &text.background));
+        ops.push(rect_op(bg, &text.style.background));
     }
     ops.push(DrawOp::Text {
         origin: layout.origin,
         clip: layout.clip,
         text: text.string.clone(),
-        font: text.font.clone(),
-        color: text.color,
+        font: text.style.font.clone(),
+        color: text.style.color,
     });
 }
 
@@ -70,16 +71,16 @@ fn translate(op: DrawOp, dx: f64, dy: f64) -> DrawOp {
 }
 
 /// One layer per item, sized to everything the item draws.
-fn item_layer(style: &ItemStyle, l: &ItemLayout) -> Layer {
+fn item_layer(model: &Model, l: &ItemLayout) -> Layer {
+    let view = item_of(model, &l.name).view.as_ref().expect("only items with a view are laid out");
     let mut ops = Vec::new();
     if let Some(bg) = l.background {
-        ops.push(rect_op(bg, &style.background));
+        ops.push(rect_op(bg, &view.style.background));
     }
-    if let Some(icon) = &l.icon {
-        text_ops(&style.icon, icon, &mut ops);
-    }
-    if let Some(label) = &l.label {
-        text_ops(&style.label, label, &mut ops);
+    for (text, layout) in view.content.iter().zip(&l.content) {
+        if let Some(layout) = layout {
+            text_ops(text, layout, &mut ops);
+        }
     }
     let frame = l.bounds();
     let ops = ops.into_iter().map(|op| translate(op, -frame.x, -frame.y)).collect();
@@ -91,8 +92,8 @@ fn background_layer(key: &str, size: Rect, bg: &Background) -> Layer {
     Layer { key: key.to_owned(), frame: local, ops: vec![rect_op(local, bg)] }
 }
 
-fn style_of<'a>(model: &'a Model, name: &str) -> &'a ItemStyle {
-    &model.item(name).expect("layouts are built from the same model").style
+fn item_of<'a>(model: &'a Model, name: &str) -> &'a Item {
+    model.item(name).expect("layouts are built from the same model")
 }
 
 fn hits(items: &[ItemLayout], origin: Rect) -> Vec<(String, Rect)> {
@@ -104,30 +105,29 @@ pub fn build(model: &Model, bars: &[BarLayout], scales: &BTreeMap<u32, f64>) -> 
     let mut scenes = Vec::new();
     for b in bars {
         let scale = scales.get(&b.display).copied().unwrap_or(2.0);
+        let bg = &bar.style.background;
         let bar_bg = Background {
-            drawing: true,
-            color: bar.color,
-            border_color: bar.border_color,
-            border_width: bar.border_width,
-            corner_radius: bar.corner_radius,
-            height: 0.0,
-            y_offset: 0.0,
+            color: bg.color,
+            border_color: bg.border_color,
+            border_width: bg.border_width,
+            corner_radius: bg.corner_radius,
         };
         let mut layers = vec![background_layer("bar", b.frame, &bar_bg)];
-        layers.extend(b.groups.iter().map(|g| Layer {
-            key: format!("group:{}", g.name),
-            frame: g.rect,
-            ops: vec![rect_op(Rect::new(0.0, 0.0, g.rect.width, g.rect.height), &style_of(model, &g.name).background)],
-        }));
-        layers.extend(b.items.iter().map(|i| item_layer(style_of(model, &i.name), i)));
+        for g in &b.groups {
+            let group = model.groups.iter().find(|m| m.name == g.name);
+            let group = group.expect("layouts are built from the same model");
+            let ops = vec![rect_op(Rect::new(0.0, 0.0, g.rect.width, g.rect.height), &group.style.background)];
+            layers.push(Layer { key: format!("group:{}", g.name), frame: g.rect, ops });
+        }
+        layers.extend(b.items.iter().map(|i| item_layer(model, i)));
         let mut tracking = vec![Rect::new(0.0, 0.0, b.frame.width, b.frame.height)];
         tracking.extend(b.items.iter().map(|i| i.frame));
         scenes.push(WindowScene {
             key: WindowKey::Bar { display: b.display },
             props: WindowProps {
                 frame: b.frame,
-                level: bar.topmost.level(),
-                blur_radius: bar.blur_radius,
+                level: bar.level.window_level(),
+                blur_radius: bg.blur_radius,
                 visible: b.visible,
                 sticky: bar.sticky,
                 scale,
@@ -138,16 +138,16 @@ pub fn build(model: &Model, bars: &[BarLayout], scales: &BTreeMap<u32, f64>) -> 
         });
 
         for p in &b.popups {
-            let popup = &style_of(model, &p.host).popup;
+            let popup = &item_of(model, &p.host).popup;
             let mut layers = vec![background_layer("popup", p.frame, &popup.background)];
-            layers.extend(p.items.iter().map(|i| item_layer(style_of(model, &i.name), i)));
+            layers.extend(p.items.iter().map(|i| item_layer(model, i)));
             let mut tracking = vec![Rect::new(0.0, 0.0, p.frame.width, p.frame.height)];
             tracking.extend(p.items.iter().map(|i| i.frame));
             scenes.push(WindowScene {
                 key: WindowKey::Popup { display: b.display, host: p.host.clone() },
                 props: WindowProps {
                     frame: p.frame,
-                    level: if popup.topmost { POPUP_LEVEL } else { bar.topmost.level() + 1 },
+                    level: if popup.topmost { POPUP_LEVEL } else { bar.level.window_level() + 1 },
                     blur_radius: popup.blur_radius,
                     visible: b.visible,
                     sticky: bar.sticky,
@@ -210,35 +210,43 @@ pub fn diff(old: &[WindowScene], new: &[WindowScene]) -> Vec<WindowChange> {
 mod tests {
     use super::*;
     use crate::layout::layout;
-    use crate::model::{ItemKind, Target};
-    use crate::style::Position;
-    use crate::testutil::{FakePlatform, display};
-    use crate::value::{Color, Value};
+    use crate::model::Group;
+    use crate::style::{Edges, GroupStyle, Level, Position};
+    use crate::testutil::{FakePlatform, display, item};
+    use crate::value::Color;
+    use crate::view::View;
 
     fn scenes(m: &Model) -> Vec<WindowScene> {
         let bars = layout(m, &[display(1, 1, 0.0)], &mut FakePlatform::new());
         build(m, &bars, &BTreeMap::from([(1, 2.0)]))
     }
 
+    fn solid() -> Background {
+        Background { color: Color::WHITE, ..Background::default() }
+    }
+
+    fn view(m: &mut Model) -> &mut View {
+        m.items[0].view.as_mut().unwrap()
+    }
+
     fn base() -> Model {
         let mut m = Model::default();
-        m.bar.height = 30.0;
-        m.bar.corner_radius = 100.0;
-        m.add("a", ItemKind::Item).unwrap();
-        let a = Target::Item("a".into());
-        m.items[0].style.position = Position::Left;
-        m.set(&a, "icon.string", &Value::from("i")).unwrap();
-        m.set(&a, "icon.background.drawing", &Value::from(true)).unwrap();
-        m.set(&a, "label.string", &Value::from("ab")).unwrap();
-        m.set(&a, "background.drawing", &Value::from(true)).unwrap();
-        m.set(&a, "padding_left", &Value::from(10.0)).unwrap();
+        m.bar.style.height = 30.0;
+        m.bar.style.background.corner_radius = 100.0;
+        m.add(item("a", Position::Left, &["i", "", "ab"])).unwrap();
+        let v = view(&mut m);
+        v.content[0].style.background = solid();
+        v.style.background = solid();
+        v.style.margin = Edges { left: 10.0, right: 0.0 };
         m
     }
 
     #[test]
     fn builds_bar_layers() {
         let mut m = base();
-        m.add("g", ItemKind::Group { members: vec!["a".into()] }).unwrap();
+        let style = GroupStyle { background: solid(), ..GroupStyle::default() };
+        m.groups.push(Group { name: "g".into(), style });
+        m.items[0].groups = vec![0];
         let s = scenes(&m);
         assert_eq!(s.len(), 1);
         let w = &s[0];
@@ -251,6 +259,7 @@ mod tests {
         assert!(matches!(w.layers[0].ops[0], DrawOp::Rect { radius: 15.0, .. }));
         let item = &w.layers[2];
         assert_eq!(item.frame, Rect::new(10.0, 0.0, 30.0, 30.0));
+        // The widget's background, the first text's background, and two texts: the empty one is skipped.
         assert_eq!(item.ops.len(), 4);
         assert!(matches!(&item.ops[3], DrawOp::Text { origin, text, .. } if text == "ab" && origin.x == 10.0));
         assert_eq!(w.tracking, vec![Rect::new(0.0, 0.0, 1000.0, 30.0), Rect::new(10.0, 0.0, 30.0, 30.0)]);
@@ -260,13 +269,9 @@ mod tests {
     #[test]
     fn builds_popup_windows() {
         let mut m = base();
-        m.add("child", ItemKind::Item).unwrap();
-        let c = Target::Item("child".into());
-        m.items[1].style.position = Position::Popup("a".into());
-        m.set(&c, "label.string", &Value::from("c")).unwrap();
-        let a = Target::Item("a".into());
-        m.set(&a, "popup.drawing", &Value::from(true)).unwrap();
-        m.set(&a, "popup.blur_radius", &Value::from(20.0)).unwrap();
+        m.add(item("child", Position::Popup("a".into()), &["c"])).unwrap();
+        m.items[0].popup.open = true;
+        m.items[0].popup.blur_radius = 20.0;
         let s = scenes(&m);
         let p = &s[1];
         assert_eq!(p.key, WindowKey::Popup { display: 1, host: "a".into() });
@@ -275,15 +280,8 @@ mod tests {
         assert_eq!(p.props.frame, Rect::new(10.0, 30.0, 10.0, 30.0));
         assert_eq!(p.layers.iter().map(|l| l.key.as_str()).collect::<Vec<_>>(), ["popup", "item:child"]);
         assert_eq!(p.hits[0].1, Rect::new(10.0, 30.0, 10.0, 30.0));
-        m.set(&a, "popup.topmost", &Value::from(false)).unwrap();
+        m.items[0].popup.topmost = false;
         assert_eq!(scenes(&m)[1].props.level, -19);
-    }
-
-    #[test]
-    fn icon_only_item() {
-        let mut m = base();
-        m.set(&Target::Item("a".into()), "label.drawing", &Value::from(false)).unwrap();
-        assert_eq!(scenes(&m)[0].layers[1].ops.len(), 3);
     }
 
     #[test]
@@ -310,7 +308,7 @@ mod tests {
         let mut m = base();
         let old = scenes(&m);
         // Changing only a colour redraws the item but keeps window props and tracking.
-        m.set(&Target::Item("a".into()), "label.color", &Value::Color(Color(0xff00ff00))).unwrap();
+        view(&mut m).content[2].style.color = Color(0xff00ff00);
         let new = scenes(&m);
         let changes = diff(&old, &new);
         assert_eq!(changes.len(), 1);
@@ -319,20 +317,20 @@ mod tests {
         assert!(matches!(&layers[..], [LayerChange::Upsert { key, ops: Some(_), z: 1, .. }] if key == "item:a"));
 
         // Moving the item changes its frame and tracking but not its drawing.
-        m.set(&Target::Item("a".into()), "padding_left", &Value::from(20.0)).unwrap();
+        view(&mut m).style.margin.left = 20.0;
         let moved = scenes(&m);
         let WindowChange::Update { layers, tracking, .. } = &diff(&new, &moved)[0] else { panic!() };
         assert!(tracking.is_some());
         assert!(matches!(&layers[..], [LayerChange::Upsert { ops: None, .. }]));
 
         // Hiding the item removes its layer.
-        m.set(&Target::Item("a".into()), "drawing", &Value::from(false)).unwrap();
+        m.items[0].view = None;
         let gone = scenes(&m);
         let WindowChange::Update { layers, .. } = &diff(&moved, &gone)[0] else { panic!() };
         assert_eq!(layers, &vec![LayerChange::Remove { key: "item:a".into() }]);
 
         // Changing the bar's level updates the window props only.
-        m.bar.topmost = crate::style::Topmost::On;
+        m.bar.level = Level::Above;
         let WindowChange::Update { props, layers, .. } = &diff(&gone, &scenes(&m))[0] else { panic!() };
         assert!(props.is_some() && layers.is_empty());
     }

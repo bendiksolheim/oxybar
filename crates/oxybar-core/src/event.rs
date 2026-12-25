@@ -17,6 +17,20 @@ pub enum MouseKind {
     Scrolled,
 }
 
+impl MouseKind {
+    pub const ALL: [MouseKind; 4] = [MouseKind::Clicked, MouseKind::Entered, MouseKind::Exited, MouseKind::Scrolled];
+
+    /// The event that widgets get.
+    pub fn event(self) -> &'static str {
+        match self {
+            MouseKind::Clicked => "mouse_clicked",
+            MouseKind::Entered => "mouse_entered",
+            MouseKind::Exited => "mouse_exited",
+            MouseKind::Scrolled => "mouse_scrolled",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseButton {
     Left,
@@ -57,16 +71,15 @@ pub struct MouseEvent {
 pub enum PlatformEvent {
     DisplaysChanged,
     SpaceChanged,
-    FrontAppSwitched(String),
+    FrontAppChanged(String),
+    /// Something about the power sources changed, maybe not the battery.
+    PowerChanged,
     SystemWillSleep,
     SystemWoke,
     MenuBarChanged,
     Mouse(MouseEvent),
     /// A distributed notification arrived.
     Notification(String),
-    VolumeChanged(f64),
-    PowerSourceChanged(String),
-    WifiChanged(String),
 }
 
 #[derive(Debug)]

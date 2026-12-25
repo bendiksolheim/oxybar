@@ -1,46 +1,33 @@
--- Battery percentage from `pmset`, coloured when low. Hidden on machines without a battery.
+-- Battery percentage, coloured when low. Hidden on machines without a battery.
 local rb = require("oxybar")
 local theme = require("theme")
 
--- Parses `pmset -g batt` output into a percentage and whether it is charging.
-local function parse(output)
-  local percent = tonumber(output:match("(%d+)%%"))
-  local charging = output:match("AC Power") ~= nil
-  return percent, charging
+---@param battery oxybar.BatteryEvent
+local function color(battery)
+  if battery.plugged_in or battery.percent > 25 then
+    return theme.colors.text
+  end
+  return battery.percent <= 10 and theme.colors.danger or theme.colors.warning
 end
 
-local function widget(opts)
+return function(opts)
   opts = opts or {}
   return rb.widget {
     name = opts.name or "battery",
-    icon = { string = "BAT" },
-    every = 120,
-    update_on = { "power_source_change", "system_woke" },
-    update = function(self)
-      rb.exec("pmset -g batt", function(output)
-        local percent, charging = parse(output)
-        if not percent then
-          self:set { drawing = false }
-          return
-        end
-        local color = theme.colors.text
-        if not charging and percent <= 10 then
-          color = theme.colors.danger
-        elseif not charging and percent <= 25 then
-          color = theme.colors.warning
-        end
-        self:set {
-          icon = { string = charging and "AC" or "BAT", color = color },
-          label = { string = percent .. "%", color = color },
-        }
-      end)
+    style = { padding = theme.padding, gap = 8 },
+    on = {
+      -- Also sent once when the bar starts. Has `percent`, `charging` and `plugged_in`.
+      battery_changed = function(_, env)
+        return env
+      end,
+    },
+    ---@param battery oxybar.BatteryEvent?
+    view = function(battery)
+      return battery and {
+        style = { color = color(battery) },
+        rb.text(battery.plugged_in and "AC" or "BAT", { font = theme.fonts.icon }),
+        battery.percent .. "%",
+      }
     end,
   }
 end
-
--- Callable as `battery()`, with `battery.parse` exposed for testing.
-return setmetatable({ parse = parse }, {
-  __call = function(_, opts)
-    return widget(opts)
-  end,
-})

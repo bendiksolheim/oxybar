@@ -1,20 +1,18 @@
 //! The event loop's brain. The platform calls [`App::pump`] whenever it is woken, then sleeps
 //! until the returned deadline or the next event.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
-use std::time::Instant;
-
-use mlua::Function;
+use std::time::{Duration, Instant};
 
 use crate::config::{Stamp, stamp};
 use crate::event::{Event, EventSender, MouseEvent, MouseKind, PlatformEvent, Waker, modifier_names};
 use crate::geometry::Rect;
 use crate::ipc::{Request, Response};
 use crate::layout::layout;
-use crate::lua::Runtime;
-use crate::platform::Platform;
+use crate::lua::{Runtime, Task};
+use crate::platform::{Battery, Platform};
 use crate::scene::{WindowScene, build, diff};
 use crate::value::Value;
 use crate::world::Effect;
@@ -36,9 +34,12 @@ pub struct App<P: Platform> {
     runtime: Runtime,
     scenes: Vec<WindowScene>,
     hovered: Option<String>,
+    /// What widgets were last told about.
+    battery: Option<Battery>,
     sender: EventSender,
     rx: Receiver<Event>,
-    callbacks: HashMap<u64, Function>,
+    /// Lua functions waiting for a command, by process id.
+    waiting: HashMap<u64, Task>,
     next_process: u64,
     displays_dirty: bool,
     reload_requested: bool,
@@ -56,9 +57,10 @@ impl<P: Platform> App<P> {
             runtime: Runtime::new(None).expect("creating an empty Lua runtime"),
             scenes: Vec::new(),
             hovered: None,
+            battery: None,
             sender: EventSender::new(tx, waker),
             rx,
-            callbacks: HashMap::new(),
+            waiting: HashMap::new(),
             next_process: 1,
             displays_dirty: true,
             reload_requested: false,
@@ -112,9 +114,17 @@ impl<P: Platform> App<P> {
         // A config that reloads itself while loading would reload forever.
         runtime.world.borrow_mut().effects.retain(|e| !matches!(e, Effect::Reload));
         self.runtime = runtime;
-        self.callbacks.clear();
+        self.waiting.clear();
         self.hovered = None;
         self.displays_dirty = true;
+        self.runtime.start();
+        // These are otherwise only sent on changes.
+        self.dispatch_space();
+        self.battery = self.platform.battery();
+        self.dispatch_battery();
+        if let Some(app) = self.platform.front_app() {
+            self.platform_event(PlatformEvent::FrontAppChanged(app));
+        }
         self.process_effects();
         Ok(())
     }
@@ -126,8 +136,8 @@ impl<P: Platform> App<P> {
             self.handle(event, now);
         }
         let due = self.runtime.world.borrow_mut().timers.due(now);
-        for func in due {
-            self.runtime.call(&func, ());
+        for timer in due {
+            self.runtime.fire(timer);
         }
         self.process_effects();
         if std::mem::take(&mut self.reload_requested) {
@@ -161,8 +171,9 @@ impl<P: Platform> App<P> {
                 let _ = reply.send(response);
             }
             Event::ProcessDone { id, status, stdout } => {
-                if let Some(func) = self.callbacks.remove(&id) {
-                    self.runtime.call(&func, (stdout, status));
+                // Unknown if it was started before a reload.
+                if let Some(task) = self.waiting.remove(&id) {
+                    self.runtime.resume(task, stdout, status);
                 }
             }
             Event::Platform(e) => self.platform_event(e),
@@ -177,41 +188,51 @@ impl<P: Platform> App<P> {
         }
         let rt = &self.runtime;
         let none = |_: Option<&str>| Vec::new();
-        let one = |key: &'static str, value: Value| move |_: Option<&str>| vec![(key.to_owned(), value.clone())];
         match event {
-            E::DisplaysChanged => rt.dispatch("display_change", None, &none),
-            E::SpaceChanged => self.dispatch_space_change(),
+            E::DisplaysChanged => rt.dispatch("displays_changed", None, &none),
+            E::SpaceChanged => self.dispatch_space(),
             E::MenuBarChanged => {}
-            E::FrontAppSwitched(app) => rt.dispatch("front_app_switched", None, &one("app", Value::Str(app))),
+            E::FrontAppChanged(app) => {
+                rt.dispatch("front_app_changed", None, &|_| vec![("app".into(), Value::Str(app.clone()))]);
+            }
+            E::PowerChanged => {
+                // Also sent when only the time remaining changes.
+                let battery = self.platform.battery();
+                if battery != self.battery {
+                    self.battery = battery;
+                    self.dispatch_battery();
+                }
+            }
             E::SystemWillSleep => rt.dispatch("system_will_sleep", None, &none),
             E::SystemWoke => rt.dispatch("system_woke", None, &none),
             // A distributed notification is an event under its own name.
             E::Notification(name) => rt.dispatch(&name, None, &none),
-            E::VolumeChanged(v) => rt.dispatch("volume_change", None, &one("volume", Value::Number(v))),
-            E::PowerSourceChanged(s) => rt.dispatch("power_source_change", None, &one("source", Value::Str(s))),
-            E::WifiChanged(ssid) => rt.dispatch("wifi_change", None, &one("ssid", Value::Str(ssid))),
             E::Mouse(m) => self.mouse(&m),
         }
     }
 
     fn refresh_displays(&mut self) {
-        self.runtime.world.borrow_mut().displays = self.platform.displays();
+        self.runtime.set_displays(self.platform.displays());
         self.displays_dirty = true;
     }
 
-    /// Space items (`space = N`) get `selected`; everyone gets the active display's `space`.
-    fn dispatch_space_change(&self) {
+    /// Which widgets have their space shown is in the `ctx` of their views instead.
+    fn dispatch_space(&self) {
         let w = self.runtime.world.borrow();
         let active = w.displays.iter().find(|d| d.is_active).map_or(0, |d| d.space);
-        let shown: Vec<u32> = w.displays.iter().map(|d| d.space).collect();
-        let spaces: BTreeMap<String, f64> = w.model.items.iter().map(|i| (i.name.clone(), i.style.space)).collect();
         drop(w);
-        self.runtime.dispatch("space_change", None, &|item| {
-            let mut env = vec![("space".to_owned(), Value::Number(f64::from(active)))];
-            if let Some(space) = item.and_then(|i| spaces.get(i)).filter(|s| **s > 0.0) {
-                env.push(("selected".to_owned(), Value::Bool(shown.contains(&(*space as u32)))));
-            }
-            env
+        self.runtime.dispatch("space_changed", None, &|_| vec![("space".into(), Value::from(f64::from(active)))]);
+    }
+
+    /// Nothing is sent on machines without a battery.
+    fn dispatch_battery(&self) {
+        let Some(battery) = self.battery else { return };
+        self.runtime.dispatch("battery_changed", None, &|_| {
+            vec![
+                ("percent".into(), Value::from(battery.percent())),
+                ("charging".into(), Value::from(battery.charging)),
+                ("plugged_in".into(), Value::from(battery.plugged_in)),
+            ]
         });
     }
 
@@ -232,8 +253,7 @@ impl<P: Platform> App<P> {
         match m.kind {
             MouseKind::Clicked | MouseKind::Scrolled => {
                 let Some((name, rect)) = hit else { return };
-                let event = if m.kind == MouseKind::Clicked { "mouse.clicked" } else { "mouse.scrolled" };
-                rt.dispatch(event, Some(&name), &|_| {
+                rt.dispatch(m.kind.event(), Some(&name), &|_| {
                     vec![
                         ("button".into(), Value::from(m.button.name())),
                         ("modifiers".into(), Value::Str(modifier_names(m.flags))),
@@ -247,10 +267,12 @@ impl<P: Platform> App<P> {
                 let now = hit.map(|h| h.0);
                 if now != self.hovered {
                     if let Some(old) = &self.hovered {
-                        rt.dispatch("mouse.exited", Some(old), &|_| Vec::new());
+                        rt.set_hovered(old, false);
+                        rt.dispatch(MouseKind::Exited.event(), Some(old), &|_| Vec::new());
                     }
                     if let Some(new) = &now {
-                        rt.dispatch("mouse.entered", Some(new), &|_| Vec::new());
+                        rt.set_hovered(new, true);
+                        rt.dispatch(MouseKind::Entered.event(), Some(new), &|_| Vec::new());
                     }
                     self.hovered = now;
                 }
@@ -267,13 +289,11 @@ impl<P: Platform> App<P> {
             }
             for effect in effects {
                 match effect {
-                    Effect::Exec { cmd, callback } => {
+                    Effect::Exec { cmd, timeout, task } => {
                         let id = self.next_process;
                         self.next_process += 1;
-                        if let Some(f) = callback {
-                            self.callbacks.insert(id, f);
-                        }
-                        crate::process::spawn(SHELL, id, &cmd, self.sender.clone());
+                        self.waiting.insert(id, task);
+                        crate::process::spawn(SHELL, id, &cmd, Duration::from_secs_f64(timeout), self.sender.clone());
                     }
                     Effect::Trigger { event, env } => self.runtime.dispatch(&event, None, &|_| env.clone()),
                     Effect::Reload => self.reload_requested = true,
@@ -323,12 +343,12 @@ impl<P: Platform> App<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+
     use crate::event::MouseButton;
     use crate::geometry::Point;
-    use crate::model::Target;
     use crate::platform::{LayerChange, WindowChange};
     use crate::testutil::{FakePlatform, logs};
-    use std::time::Duration;
 
     struct Fixture {
         dir: PathBuf,
@@ -352,7 +372,9 @@ mod tests {
 
     /// A config with one bar item.
     fn bar(name: &str) -> String {
-        format!("oxybar.bar {{ left = {{ oxybar.widget {{ name = '{name}' }} }} }}")
+        format!(
+            "oxybar.bar {{ left = {{ oxybar.widget {{ name = '{name}', view = function() return {{ 'x' }} end }} }} }}"
+        )
     }
 
     fn seen(app: &App<FakePlatform>) -> Vec<String> {
@@ -385,7 +407,7 @@ mod tests {
         seen = {}
         local function record(env)
             local parts = { env.event }
-            for _, k in ipairs({ "item", "app", "space", "selected", "volume", "source", "ssid", "notification", "button", "modifiers", "x", "delta" }) do
+            for _, k in ipairs({ "widget", "app", "space", "selected", "percent", "charging", "plugged_in", "button", "modifiers", "x", "delta" }) do
                 if env[k] ~= nil then table.insert(parts, k .. "=" .. tostring(env[k])) end
             end
             table.insert(seen, table.concat(parts, " "))
@@ -406,8 +428,12 @@ mod tests {
         let mut f = fixture(
             "render",
             r#"
-            oxybar.bar { right = { oxybar.widget { name = "clock", label = { string = "12:00" } } } }
-            oxybar.subscribe("tick", function() oxybar.set("clock", { label = { string = "12:01" } }) end)
+            oxybar.bar { right = { oxybar.widget {
+                name = "clock",
+                state = "12:00",
+                on = { tick = function() return "12:01" end },
+                view = function(state) return { state } end,
+            } } }
             "#,
         );
         assert_eq!(f.app.start(10.0), Some(11.0));
@@ -426,11 +452,14 @@ mod tests {
             r#"
             seen = {}
             oxybar.every(1, function() table.insert(seen, "tick") end)
-            oxybar.exec("echo out; exit 2", function(out, status) table.insert(seen, out .. status) end)
-            oxybar.exec("true")
+            oxybar.after(0, function()
+                local out, status = oxybar.exec("echo out; exit 2")
+                table.insert(seen, out .. status)
+            end)
             "#,
         );
         f.app.start(0.0);
+        f.app.pump(0.1);
         let deadline = Instant::now() + Duration::from_secs(5);
         while seen(&f.app).is_empty() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
@@ -533,7 +562,7 @@ mod tests {
             "ipc",
             &format!(
                 "{RECORDER}
-                oxybar.bar {{ height = 40, left = {{ oxybar.widget {{ name = 'a' }} }} }}
+                oxybar.bar {{ style = {{ height = 40 }}, left = {{}} }}
                 oxybar.subscribe('custom', record)"
             ),
         );
@@ -551,54 +580,87 @@ mod tests {
         let config = format!(
             "{RECORDER}
             local function w(name, space)
-                return oxybar.widget {{ name = name, space = space, on = {{ space_change = function(_, env) record(env) end }} }}
+                return oxybar.widget {{ name = name, space = space, view = function() end, on = {{ space_changed = function(_, env) record(env) end }} }}
             end
             oxybar.bar {{ left = {{ w('s1', 1), w('s2', 2), w('plain') }} }}
-            oxybar.subscribe({{ 'display_change', 'front_app_switched', 'system_will_sleep', 'system_woke',
-                'volume_change', 'power_source_change', 'wifi_change', 'AppleThemeChanged' }}, record)"
+            oxybar.subscribe({{ 'displays_changed', 'front_app_changed', 'system_will_sleep', 'system_woke',
+                'battery_changed', 'AppleThemeChanged' }}, record)"
         );
         let mut f = fixture("platform", &config);
+        f.app.platform.front_app = Some("Finder".into());
         f.app.start(0.0);
         for e in [
             PlatformEvent::SpaceChanged,
             PlatformEvent::DisplaysChanged,
             PlatformEvent::MenuBarChanged,
-            PlatformEvent::FrontAppSwitched("Safari".into()),
+            PlatformEvent::FrontAppChanged("Safari".into()),
             PlatformEvent::SystemWillSleep,
             PlatformEvent::SystemWoke,
             PlatformEvent::Notification("AppleThemeChanged".into()),
             PlatformEvent::Notification("Unrelated".into()),
-            PlatformEvent::VolumeChanged(50.0),
-            PlatformEvent::PowerSourceChanged("AC".into()),
-            PlatformEvent::WifiChanged("home".into()),
         ] {
             platform(&mut f.app, e);
         }
         assert_eq!(
             seen(&f.app),
             [
-                "space_change item=s1 space=1 selected=true",
-                "space_change item=s2 space=1 selected=false",
-                "space_change item=plain space=1",
-                "display_change",
-                "front_app_switched app=Safari",
+                // Once when the config has loaded, then on changes.
+                "space_changed widget=s1 space=1",
+                "space_changed widget=s2 space=1",
+                "space_changed widget=plain space=1",
+                "front_app_changed app=Finder",
+                "space_changed widget=s1 space=1",
+                "space_changed widget=s2 space=1",
+                "space_changed widget=plain space=1",
+                "displays_changed",
+                "front_app_changed app=Safari",
                 "system_will_sleep",
                 "system_woke",
                 "AppleThemeChanged",
-                "volume_change volume=50",
-                "power_source_change source=AC",
-                "wifi_change ssid=home",
             ]
         );
     }
 
     #[test]
+    fn battery_events_are_sent_when_it_changes() {
+        let mut f = fixture("battery", &format!("{RECORDER}\noxybar.subscribe('battery_changed', record)"));
+        f.app.start(0.0);
+        platform(&mut f.app, PlatformEvent::PowerChanged);
+        assert!(seen(&f.app).is_empty(), "there is no battery");
+        let full = Battery { capacity: 50.0, max_capacity: 50.0, charging: false, plugged_in: true };
+        f.app.platform.battery = Some(full);
+        platform(&mut f.app, PlatformEvent::PowerChanged);
+        platform(&mut f.app, PlatformEvent::PowerChanged);
+        assert_eq!(seen(&f.app), ["battery_changed percent=100 charging=false plugged_in=true"]);
+        // A reloaded config is told again.
+        f.app.reload(0.0).unwrap();
+        assert_eq!(seen(&f.app).len(), 1);
+    }
+
+    #[test]
+    fn triggered_data_is_copied_for_each_handler() {
+        let config = r#"
+            seen = {}
+            for _ = 1, 2 do
+                oxybar.subscribe("custom", function(env)
+                    table.insert(seen, env.a.b .. #env.a.list)
+                    env.a.b = "changed"
+                end)
+            end
+            oxybar.trigger("custom", { a = { b = "x", list = { 1, 2 } } })
+        "#;
+        let mut f = fixture("nested", config);
+        f.app.start(0.0);
+        assert_eq!(seen(&f.app), ["x2", "x2"]);
+    }
+
+    #[test]
     fn space_change_without_an_active_display() {
-        let mut f = fixture("nodisplay", &format!("{RECORDER}\noxybar.subscribe('space_change', record)"));
+        let mut f = fixture("nodisplay", &format!("{RECORDER}\noxybar.subscribe('space_changed', record)"));
         f.app.platform.displays[0].is_active = false;
         f.app.start(0.0);
         platform(&mut f.app, PlatformEvent::SpaceChanged);
-        assert_eq!(seen(&f.app), ["space_change space=0"]);
+        assert_eq!(seen(&f.app), ["space_changed space=0"; 2]);
     }
 
     #[test]
@@ -606,13 +668,13 @@ mod tests {
         let config = format!(
             "{RECORDER}
             local function rec(_, env) record(env) end
+            local function view() return {{ style = {{ width = 50 }} }} end
             local function w(name)
-                return oxybar.widget {{ name = name, width = 50, on = {{
-                    ['mouse.entered'] = rec, ['mouse.exited'] = rec, ['mouse.scrolled'] = rec, ['mouse.clicked'] = rec,
+                return oxybar.widget {{ name = name, view = view, on = {{
+                    mouse_entered = rec, mouse_exited = rec, mouse_scrolled = rec, mouse_clicked = rec,
                 }} }}
             end
-            oxybar.bar {{ height = 30, left = {{ w('a'), w('b'), oxybar.widget {{ name = 'hidden', width = 50 }} }} }}
-            oxybar.subscribe('hide', function() oxybar.set('bar', {{ hidden = true }}) end)"
+            oxybar.bar {{ style = {{ height = 30 }}, left = {{ w('a'), w('b'), oxybar.widget {{ name = 'c', view = view }} }} }}"
         );
         let mut f = fixture("mouse", &config);
         f.app.start(0.0);
@@ -639,37 +701,48 @@ mod tests {
         assert_eq!(
             seen(&f.app),
             [
-                "mouse.clicked item=a button=right modifiers=cmd x=10 delta=2",
-                "mouse.scrolled item=b button=right modifiers=cmd x=10 delta=2",
-                "mouse.entered item=a",
-                "mouse.exited item=a",
-                "mouse.entered item=b",
-                "mouse.exited item=b",
+                "mouse_clicked widget=a button=right modifiers=cmd x=10 delta=2",
+                "mouse_scrolled widget=b button=right modifiers=cmd x=10 delta=2",
+                "mouse_entered widget=a",
+                "mouse_exited widget=a",
+                "mouse_entered widget=b",
+                "mouse_exited widget=b",
             ]
         );
         // Hidden bars receive no clicks.
-        let r = ipc(&mut f.app, Request::Trigger { event: "hide".into(), env: BTreeMap::new() });
-        assert!(r.ok);
+        {
+            let mut w = f.app.runtime.world.borrow_mut();
+            w.displays[0].fullscreen = true;
+            w.dirty = true;
+        }
+        f.app.pump(0.0);
         platform(&mut f.app, mouse(MouseKind::Clicked, 10.0));
         assert_eq!(seen(&f.app).len(), 6);
     }
 
     #[test]
-    fn animations_request_frames() {
-        let mut f = fixture("anim", r#"oxybar.bar { left = { oxybar.widget { name = "a", width = 0 } } }"#);
-        f.app.start(0.0);
-        let r = ipc(&mut f.app, Request::Trigger { event: "go".into(), env: BTreeMap::new() });
-        assert!(r.ok);
-        f.app
-            .runtime
-            .exec(r#"oxybar.animate({ duration = 1, curve = "linear" }, function() oxybar.set("a", { width = 100 }) end)"#, "t")
-            .unwrap();
-        assert_eq!(f.app.pump(0.5), Some(0.5 + FRAME_INTERVAL));
-        assert_eq!(
-            f.app.runtime.world.borrow_mut().model.get(&Target::Item("a".into()), "width").unwrap(),
-            Value::from(50.0)
+    fn hovering_animates_the_view() {
+        let mut f = fixture(
+            "anim",
+            r#"oxybar.bar { left = { oxybar.widget { name = "a", view = function(_, ctx)
+                return { style = { width = ctx.hovered and 100 or 50, transition = { duration = 1, curve = "linear" } } }
+            end } } }"#,
         );
+        f.app.start(0.0);
+        let width = |f: &Fixture| f.app.scenes[0].hits[0].1.width;
+        let mouse = |kind, x| {
+            let location = Point::new(x, 10.0);
+            PlatformEvent::Mouse(MouseEvent { kind, location, button: MouseButton::Left, flags: 0, delta: 0.0 })
+        };
+        platform(&mut f.app, mouse(MouseKind::Entered, 10.0));
+        assert_eq!(width(&f), 50.0);
+        assert_eq!(f.app.pump(0.5), Some(0.5 + FRAME_INTERVAL));
+        assert_eq!(width(&f), 75.0);
         assert_eq!(f.app.pump(1.0), Some(2.0));
+        assert_eq!(width(&f), 100.0);
+        platform(&mut f.app, mouse(MouseKind::Exited, 500.0));
+        f.app.pump(1.5);
+        assert!(width(&f) < 100.0);
     }
 
     #[test]
@@ -693,21 +766,24 @@ mod example_config {
     fn loads_and_handles_events() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/config/init.lua");
         let mut app = App::new(FakePlatform::new(), Some(path), waker());
+        app.platform.front_app = Some("Finder".into());
+        app.platform.battery = Some(Battery { capacity: 87.0, max_capacity: 100.0, charging: true, plugged_in: true });
         assert!(app.reload(0.0).is_ok());
-        app.start(0.0);
         let names: Vec<String> = app.runtime.world.borrow().model.items.iter().map(|i| i.name.clone()).collect();
-        // Right-hand items are placed right to left, so `clock` (rightmost) comes before `battery`.
         let expected =
-            ["group.1", "apple", "space.1", "space.2", "space.3", "space.4", "space.5", "front_app", "clock"];
-        assert_eq!(names[..9], expected);
-        assert_eq!(names[9], "battery");
-        let send = |app: &mut App<FakePlatform>, e: PlatformEvent| {
-            app.sender().send(Event::Platform(e));
-            app.pump(1.0);
+            ["apple", "space.1", "space.2", "space.3", "space.4", "space.5", "front_app", "battery", "clock"];
+        assert_eq!(names, expected);
+        app.pump(0.0);
+        let view = |app: &App<FakePlatform>, name: &str| {
+            app.runtime.world.borrow().model.item(name).unwrap().view.clone().unwrap()
         };
-        send(&mut app, PlatformEvent::FrontAppSwitched("Finder".into()));
-        send(&mut app, PlatformEvent::SpaceChanged);
+        assert_eq!(view(&app, "front_app").content[0].string, "Finder");
+        let battery = view(&app, "battery").content;
+        assert_eq!(battery.iter().map(|t| t.string.as_str()).collect::<Vec<_>>(), ["AC", "87%"]);
+        let space = |n: &str| view(&app, n).style.background.color;
+        assert_ne!(space("space.1"), space("space.2"));
         // Hovering the clock fades its background in.
+        assert!(!view(&app, "clock").style.background.is_visible());
         let clock = app.scenes[0].hits.iter().find(|(n, _)| n == "clock").map(|h| h.1).unwrap();
         let enter = MouseEvent {
             kind: MouseKind::Entered,
@@ -716,18 +792,10 @@ mod example_config {
             flags: 0,
             delta: 0.0,
         };
-        send(&mut app, PlatformEvent::Mouse(enter));
+        app.sender().send(Event::Platform(PlatformEvent::Mouse(enter)));
+        app.pump(1.0);
         assert!(app.runtime.world.borrow().animator.is_active());
-        let w = app.runtime.world.borrow();
-        assert_eq!(w.model.item("front_app").unwrap().style.label.string, "Finder");
-        assert!(w.model.item("clock").unwrap().style.background.drawing);
-        drop(w);
-        let parse: (Option<i64>, bool) = app
-            .runtime
-            .lua
-            .load(r#"return require("plugins.battery").parse("Now drawing from 'AC Power'\n -InternalBattery-0 (id=1) 87%; charging")"#)
-            .eval()
-            .unwrap();
-        assert_eq!(parse, (Some(87), true));
+        app.pump(1.5);
+        assert!(view(&app, "clock").style.background.is_visible());
     }
 }

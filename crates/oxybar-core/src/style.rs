@@ -1,7 +1,8 @@
-//! Style properties for the bar, items, texts, backgrounds and popups.
+//! Style properties for the bar, groups, widgets, texts, backgrounds and popups.
 
-use crate::value::{Color, Leaf, Prop, PropError, Value, invalid, join};
-use crate::{props, string_enum};
+use crate::anim::Curve;
+use crate::value::{Color, Leaf, Lerp, Prop, PropError, Value, invalid, join};
+use crate::{lerp, props, snap, string_enum};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Font {
@@ -54,58 +55,103 @@ impl Prop for Font {
             _ => Err(PropError::UnknownProperty(join(full))),
         }
     }
+}
 
-    fn get_path(&self, path: &[&str], full: &[&str]) -> Result<Value, PropError> {
+/// The size moves; the typeface changes immediately.
+impl Lerp for Font {
+    fn lerp(&self, to: &Font, t: f64) -> Font {
+        Font { size: self.size.lerp(&to.size, t), ..to.clone() }
+    }
+}
+
+/// Space on the left and right. Set with one number for both, or with `left` and `right`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Edges {
+    pub left: f64,
+    pub right: f64,
+}
+lerp!(Edges { left, right });
+
+impl Edges {
+    pub fn total(self) -> f64 {
+        self.left + self.right
+    }
+}
+
+impl Prop for Edges {
+    fn set_path(&mut self, path: &[&str], full: &[&str], value: &Value) -> Result<(), PropError> {
         match path.split_first() {
-            None => Ok(Value::Str(self.spec())),
-            Some((&"family", rest)) => self.family.get_path(rest, full),
-            Some((&"style", rest)) => self.style.get_path(rest, full),
-            Some((&"size", rest)) => self.size.get_path(rest, full),
+            None => {
+                let both = f64::from_value(full, value)?;
+                *self = Edges { left: both, right: both };
+                Ok(())
+            }
+            Some((&"left", rest)) => self.left.set_path(rest, full, value),
+            Some((&"right", rest)) => self.right.set_path(rest, full, value),
             _ => Err(PropError::UnknownProperty(join(full))),
         }
     }
 }
 
+/// Fills the box it belongs to.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Background {
-    pub drawing: bool,
     pub color: Color,
     pub border_color: Color,
     pub border_width: f64,
     pub corner_radius: f64,
-    /// `0` means the full height of the containing row.
-    pub height: f64,
-    pub y_offset: f64,
 }
-props!(Background { drawing, color, border_color, border_width, corner_radius, height, y_offset });
+props!(Background { color, border_color, border_width, corner_radius });
+lerp!(Background { color, border_color, border_width, corner_radius });
+
+impl Background {
+    /// Whether there is anything to draw.
+    pub fn is_visible(&self) -> bool {
+        self.color.is_visible() || (self.border_width > 0.0 && self.border_color.is_visible())
+    }
+}
+
+/// How a widget moves from its previous view to a new one. No duration means immediately.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Transition {
+    pub duration: f64,
+    pub curve: Curve,
+}
+props!(Transition { duration, curve });
+
+impl Default for Transition {
+    fn default() -> Self {
+        Transition { duration: 0.0, curve: Curve::Tanh }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Text {
-    pub drawing: bool,
-    pub string: String,
+pub struct TextStyle {
     pub font: Font,
     pub color: Color,
-    pub padding_left: f64,
-    pub padding_right: f64,
+    /// Inside the text's background.
+    pub padding: Edges,
     pub y_offset: f64,
     /// Fixed width of the text itself; `None` means measured.
     pub width: Option<f64>,
+    /// Height of the background; `None` means as high as the widget.
+    pub height: Option<f64>,
     pub align: Align,
     pub background: Background,
 }
-props!(Text { drawing, string, font, color, padding_left, padding_right, y_offset, width, align, background });
+props!(TextStyle { font, color, padding, y_offset, width, height, align, background });
+lerp!(TextStyle { font, color, padding, y_offset, width, height, align, background });
 
-impl Default for Text {
-    fn default() -> Self {
-        Text {
-            drawing: true,
-            string: String::new(),
-            font: Font::default(),
-            color: Color::WHITE,
-            padding_left: 0.0,
-            padding_right: 0.0,
+impl TextStyle {
+    /// The default style with an inherited font and colour.
+    pub fn inherit(font: &Font, color: Color) -> TextStyle {
+        TextStyle {
+            font: font.clone(),
+            color,
+            padding: Edges::default(),
             y_offset: 0.0,
             width: None,
+            height: None,
             align: Align::Left,
             background: Background::default(),
         }
@@ -119,6 +165,7 @@ pub enum Align {
     Center,
     Right,
 }
+snap!(Align, Transition);
 string_enum!(Align { Left = "left", Center = "center", Right = "right" });
 
 impl Align {
@@ -178,20 +225,12 @@ impl Leaf for DisplaySel {
             _ => Err(invalid(path, "all|main|active|<display number>", value)),
         }
     }
-
-    fn to_value(&self) -> Value {
-        match self {
-            DisplaySel::All => Value::from("all"),
-            DisplaySel::Main => Value::from("main"),
-            DisplaySel::Active => Value::from("active"),
-            DisplaySel::Index(n) => Value::Number(*n as f64),
-        }
-    }
 }
 
+/// Popups are not in the Lua API yet, so nothing sets these outside the core.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PopupStyle {
-    pub drawing: bool,
+    pub open: bool,
     pub horizontal: bool,
     pub align: Align,
     pub y_offset: f64,
@@ -201,12 +240,11 @@ pub struct PopupStyle {
     pub topmost: bool,
     pub background: Background,
 }
-props!(PopupStyle { drawing, horizontal, align, y_offset, height, blur_radius, topmost, background });
 
 impl Default for PopupStyle {
     fn default() -> Self {
         PopupStyle {
-            drawing: false,
+            open: false,
             horizontal: false,
             align: Align::Left,
             y_offset: 0.0,
@@ -218,59 +256,62 @@ impl Default for PopupStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct ItemStyle {
-    pub drawing: bool,
-    /// Set by `oxybar.bar`; not a property.
-    pub position: Position,
-    /// Fixed item width; `None` means computed from content.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WidgetStyle {
+    /// Fixed width, padding included; `None` means computed from content.
     pub width: Option<f64>,
+    /// `None` means as high as the group or bar around it.
+    pub height: Option<f64>,
+    /// Where the content sits inside a fixed width.
     pub align: Align,
-    pub padding_left: f64,
-    pub padding_right: f64,
+    /// Space between pieces of content.
+    pub gap: f64,
+    /// Inside the background.
+    pub padding: Edges,
+    /// Outside the background.
+    pub margin: Edges,
     pub y_offset: f64,
-    pub display: DisplaySel,
-    /// Mission Control index of the space this item represents, `0` for none.
-    pub space: f64,
-    pub icon: Text,
-    pub label: Text,
+    /// Inherited by the content, like `color`.
+    pub font: Font,
+    pub color: Color,
     pub background: Background,
-    pub popup: PopupStyle,
+    pub transition: Transition,
 }
-props!(ItemStyle {
-    drawing,
-    width,
-    align,
-    padding_left,
-    padding_right,
-    y_offset,
-    display,
-    space,
-    icon,
-    label,
-    background,
-    popup
-});
 
-impl Default for ItemStyle {
-    fn default() -> Self {
-        ItemStyle {
-            drawing: true,
-            position: Position::Right,
-            width: None,
-            align: Align::Left,
-            padding_left: 0.0,
-            padding_right: 0.0,
-            y_offset: 0.0,
-            display: DisplaySel::All,
-            space: 0.0,
-            icon: Text::default(),
-            label: Text::default(),
-            background: Background::default(),
-            popup: PopupStyle::default(),
-        }
+impl WidgetStyle {
+    /// The default style with an inherited font and colour.
+    pub fn inherit(font: &Font, color: Color) -> WidgetStyle {
+        WidgetStyle { font: font.clone(), color, ..WidgetStyle::default() }
     }
 }
+props!(WidgetStyle { width, height, align, gap, padding, margin, y_offset, font, color, background, transition });
+lerp!(WidgetStyle { width, height, align, gap, padding, margin, y_offset, font, color, background, transition });
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GroupStyle {
+    /// `None` means as high as the group or bar around it.
+    pub height: Option<f64>,
+    /// Inside the background.
+    pub padding: Edges,
+    /// Outside the background.
+    pub margin: Edges,
+    /// Space between the widgets and groups inside, on top of their margins.
+    pub gap: f64,
+    /// Moves everything inside too.
+    pub y_offset: f64,
+    /// Inherited by the widgets inside, like `color`.
+    pub font: Font,
+    pub color: Color,
+    pub background: Background,
+}
+
+impl GroupStyle {
+    /// The default style with an inherited font and colour.
+    pub fn inherit(font: &Font, color: Color) -> GroupStyle {
+        GroupStyle { font: font.clone(), color, ..GroupStyle::default() }
+    }
+}
+props!(GroupStyle { height, padding, margin, gap, y_offset, font, color, background });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BarPosition {
@@ -281,88 +322,106 @@ pub enum BarPosition {
 string_enum!(BarPosition { Top = "top", Bottom = "bottom" });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Topmost {
-    /// Below normal windows (SketchyBar's default).
+pub enum Level {
+    /// Behind normal windows (SketchyBar's default).
     #[default]
-    Off,
-    /// Floating window level.
-    Window,
-    /// Above the native menu bar.
-    On,
+    Below,
+    /// Over normal windows.
+    Floating,
+    /// Over the macOS menu bar too, and in its place.
+    Above,
 }
-string_enum!(Topmost { Off = "off", Window = "window", On = "on" });
+string_enum!(Level { Below = "below", Floating = "floating", Above = "above" });
 
-impl Topmost {
+impl Level {
     /// The CoreGraphics window level.
-    pub fn level(self) -> i32 {
+    pub fn window_level(self) -> i32 {
         match self {
-            Topmost::Off => -20,
-            Topmost::Window => 3,
-            Topmost::On => 25,
+            Level::Below => -20,
+            Level::Floating => 3,
+            Level::Above => 25,
+        }
+    }
+}
+
+/// The bar's own background, which always fills the bar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BarBackground {
+    pub color: Color,
+    pub border_color: Color,
+    pub border_width: f64,
+    pub corner_radius: f64,
+    /// Blurs what is behind the bar.
+    pub blur_radius: f64,
+}
+props!(BarBackground { color, border_color, border_width, corner_radius, blur_radius });
+
+impl Default for BarBackground {
+    fn default() -> Self {
+        BarBackground {
+            color: Color(0x44000000),
+            border_color: Color::TRANSPARENT,
+            border_width: 0.0,
+            corner_radius: 0.0,
+            blur_radius: 0.0,
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BarStyle {
-    pub hidden: bool,
-    pub position: BarPosition,
     pub height: f64,
-    pub color: Color,
-    pub border_color: Color,
-    pub border_width: f64,
-    pub corner_radius: f64,
-    pub blur_radius: f64,
-    pub margin: f64,
+    pub padding: Edges,
+    /// Between the bar and the sides of the screen.
+    pub margin: Edges,
+    /// Space between the widgets and groups in a region, on top of their margins.
+    pub gap: f64,
     pub y_offset: f64,
-    pub padding_left: f64,
-    pub padding_right: f64,
-    pub notch_width: f64,
-    pub topmost: Topmost,
-    pub sticky: bool,
-    pub show_in_fullscreen: bool,
-    pub display: DisplaySel,
+    /// Inherited by groups and widgets, like `color`.
+    pub font: Font,
+    pub color: Color,
+    pub background: BarBackground,
 }
-props!(BarStyle {
-    hidden,
-    position,
-    height,
-    color,
-    border_color,
-    border_width,
-    corner_radius,
-    blur_radius,
-    margin,
-    y_offset,
-    padding_left,
-    padding_right,
-    notch_width,
-    topmost,
-    sticky,
-    show_in_fullscreen,
-    display
-});
+props!(BarStyle { height, padding, margin, gap, y_offset, font, color, background });
 
 impl Default for BarStyle {
     fn default() -> Self {
         BarStyle {
-            hidden: false,
-            position: BarPosition::Top,
             height: 25.0,
-            color: Color(0x44000000),
-            border_color: Color::TRANSPARENT,
-            border_width: 0.0,
-            corner_radius: 0.0,
-            blur_radius: 0.0,
-            margin: 0.0,
+            padding: Edges::default(),
+            margin: Edges::default(),
+            gap: 0.0,
             y_offset: 0.0,
-            padding_left: 0.0,
-            padding_right: 0.0,
+            font: Font::default(),
+            color: Color::WHITE,
+            background: BarBackground::default(),
+        }
+    }
+}
+
+/// The bar's settings, with everything visual in `style`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bar {
+    pub position: BarPosition,
+    pub notch_width: f64,
+    pub level: Level,
+    pub sticky: bool,
+    pub show_in_fullscreen: bool,
+    pub display: DisplaySel,
+    pub style: BarStyle,
+}
+props!(Bar { position, notch_width, level, sticky, show_in_fullscreen, display, style });
+
+impl Default for Bar {
+    fn default() -> Self {
+        Bar {
+            position: BarPosition::Top,
             notch_width: 200.0,
-            topmost: Topmost::Off,
+            level: Level::Below,
             sticky: true,
             show_in_fullscreen: false,
             display: DisplaySel::All,
+            style: BarStyle::default(),
         }
     }
 }
@@ -386,19 +445,58 @@ mod tests {
 
     #[test]
     fn font_props() {
-        let mut t = Text::default();
-        t.set("font", &Value::from("Menlo:Regular:11")).unwrap();
-        assert_eq!(t.get("font").unwrap(), Value::from("Menlo:Regular:11"));
-        t.set("font.family", &Value::from("Monaco")).unwrap();
-        t.set("font.style", &Value::from("Bold")).unwrap();
-        t.set("font.size", &Value::from(20.0)).unwrap();
-        assert_eq!(t.get("font.family").unwrap(), Value::from("Monaco"));
-        assert_eq!(t.get("font.style").unwrap(), Value::from("Bold"));
-        assert_eq!(t.get("font.size").unwrap(), Value::from(20.0));
-        assert!(t.set("font", &Value::from("a:b:c")).is_err());
-        assert!(t.set("font", &Value::from(1.0)).is_err());
-        assert_eq!(t.set("font.x", &Value::Nil), Err(PropError::UnknownProperty("font.x".into())));
-        assert_eq!(t.get("font.x"), Err(PropError::UnknownProperty("font.x".into())));
+        let mut s = GroupStyle::default();
+        s.set("font", &Value::from("Menlo:Regular:11")).unwrap();
+        assert_eq!(s.font, Font { family: "Menlo".into(), style: "Regular".into(), size: 11.0 });
+        s.set("font.family", &Value::from("Monaco")).unwrap();
+        s.set("font.style", &Value::from("Bold")).unwrap();
+        s.set("font.size", &Value::from(20.0)).unwrap();
+        assert_eq!(s.font, Font { family: "Monaco".into(), style: "Bold".into(), size: 20.0 });
+        assert!(s.set("font", &Value::from("a:b:c")).is_err());
+        assert!(s.set("font", &Value::from(1.0)).is_err());
+        assert_eq!(s.set("font.x", &Value::Nil), Err(PropError::UnknownProperty("font.x".into())));
+    }
+
+    #[test]
+    fn edges() {
+        let mut s = WidgetStyle::default();
+        s.set("padding", &Value::from(4.0)).unwrap();
+        assert_eq!(s.padding, Edges { left: 4.0, right: 4.0 });
+        s.set("padding.left", &Value::from(1.0)).unwrap();
+        s.set("padding.right", &Value::from(2.0)).unwrap();
+        assert_eq!(s.padding.total(), 3.0);
+        assert!(s.set("padding", &Value::from("x")).is_err());
+        assert_eq!(s.set("padding.top", &Value::from(1.0)), Err(PropError::UnknownProperty("padding.top".into())));
+    }
+
+    #[test]
+    fn background_visibility() {
+        let mut b = Background { corner_radius: 4.0, ..Background::default() };
+        assert!(!b.is_visible());
+        b.border_color = Color::WHITE;
+        assert!(!b.is_visible());
+        b.border_width = 1.0;
+        assert!(b.is_visible());
+        assert!(Background { color: Color(0x01000000), ..Background::default() }.is_visible());
+    }
+
+    #[test]
+    fn styles_interpolate() {
+        let from = WidgetStyle::default();
+        let to = WidgetStyle {
+            align: Align::Right,
+            gap: 10.0,
+            margin: Edges { left: 2.0, right: 4.0 },
+            font: Font { family: "Menlo".into(), style: "Bold".into(), size: 24.0 },
+            height: Some(20.0),
+            background: Background { corner_radius: 20.0, ..Background::default() },
+            transition: Transition { duration: 1.0, curve: Curve::Linear },
+            ..from.clone()
+        };
+        let mid = from.lerp(&to, 0.5);
+        assert_eq!((mid.gap, mid.margin.right, mid.background.corner_radius), (5.0, 2.0, 10.0));
+        assert_eq!(mid.font, Font { size: 19.0, ..to.font.clone() });
+        assert_eq!((mid.align, mid.height, &mid.transition), (Align::Right, Some(20.0), &to.transition));
     }
 
     #[test]
@@ -411,28 +509,19 @@ mod tests {
     }
 
     #[test]
-    fn position_is_not_a_property() {
-        let mut s = ItemStyle::default();
-        assert_eq!(s.position, Position::Right);
-        assert_eq!(s.get("position"), Err(PropError::UnknownProperty("position".into())));
-        assert!(s.set("position", &Value::from("left")).is_err());
-    }
-
-    #[test]
     fn display_selection() {
-        let mut s = ItemStyle::default();
+        let mut b = Bar::default();
         for (input, expected) in [
             (Value::from("all"), DisplaySel::All),
             (Value::from("main"), DisplaySel::Main),
             (Value::from("active"), DisplaySel::Active),
             (Value::from(2.0), DisplaySel::Index(2)),
         ] {
-            s.set("display", &input).unwrap();
-            assert_eq!(s.display, expected);
-            assert_eq!(DisplaySel::from_value(&[], &s.get("display").unwrap()), Ok(expected));
+            b.set("display", &input).unwrap();
+            assert_eq!(b.display, expected);
         }
         for bad in [Value::from("1,2"), Value::from("x"), Value::from(0.0), Value::from(1.5), Value::Nil] {
-            assert!(s.set("display", &bad).is_err());
+            assert!(b.set("display", &bad).is_err());
         }
         assert!(DisplaySel::All.matches(2, false, false));
         assert!(DisplaySel::Main.matches(2, true, false));
@@ -443,30 +532,17 @@ mod tests {
     }
 
     #[test]
-    fn defaults_and_bar_props() {
-        let mut b = BarStyle::default();
-        assert_eq!(b.topmost.level(), -20);
-        b.set("topmost", &Value::from("on")).unwrap();
-        assert_eq!(b.topmost.level(), 25);
-        b.set("topmost", &Value::from("window")).unwrap();
-        assert_eq!(b.topmost.level(), 3);
+    fn bar_props() {
+        let mut b = Bar::default();
+        assert_eq!(b.level.window_level(), -20);
+        b.set("level", &Value::from("above")).unwrap();
+        assert_eq!(b.level.window_level(), 25);
+        b.set("level", &Value::from("floating")).unwrap();
+        assert_eq!(b.level.window_level(), 3);
         b.set("position", &Value::from("bottom")).unwrap();
         assert_eq!(b.position, BarPosition::Bottom);
-        b.set("color", &Value::from(f64::from(0xff000000u32))).unwrap();
-        assert_eq!(b.get("color").unwrap(), Value::Color(Color(0xff000000)));
-        let p = PopupStyle::default();
-        assert!(!p.drawing && p.topmost);
-        assert_eq!(b.get("position").unwrap(), Value::from("bottom"));
-        assert_eq!(b.get("topmost").unwrap(), Value::from("window"));
-        let mut i = ItemStyle::default();
-        assert_eq!(i.get("align").unwrap(), Value::from("left"));
-        assert_eq!(i.get("popup.drawing").unwrap(), Value::from(false));
-        assert!(i.get("popup.nope").is_err());
-        assert!(i.set("popup.nope", &Value::Nil).is_err());
-        i.set("popup.background.color", &Value::from("0xff00ff00")).unwrap();
-        i.set("label.background.corner_radius", &Value::from(4.0)).unwrap();
-        assert_eq!(i.popup.background.color, Color(0xff00ff00));
-        assert_eq!(i.label.background.corner_radius, 4.0);
-        assert!(i.drawing && i.label.drawing && i.icon.drawing);
+        b.set("style.background.color", &Value::from(f64::from(0xff000000u32))).unwrap();
+        assert_eq!(b.style.background.color, Color(0xff000000));
+        assert!(b.set("style.background.height", &Value::from(1.0)).is_err());
     }
 }

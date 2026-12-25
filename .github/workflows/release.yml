@@ -61,7 +61,7 @@ jobs:
           # An Intel runner can't run the binary, so only check what it was built for.
           [[ "$(lipo -archs "target/$TARGET/release/oxybar")" == arm64 ]]
           mkdir -p dist package
-          cp "target/$TARGET/release/oxybar" LICENSE package/
+          cp -R "target/$TARGET/release/oxybar" LICENSE types package/
           tar -czf "dist/oxybar-$TAG-$TARGET.tar.gz" -C package .
           scripts/homebrew-formula.sh "${TAG#v}" "dist/oxybar-$TAG-$TARGET.tar.gz" > oxybar.rb
           (cd dist && shasum -a 256 ./*.tar.gz > SHA256SUMS)

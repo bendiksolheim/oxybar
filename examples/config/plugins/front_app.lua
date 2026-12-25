@@ -6,13 +6,16 @@ return function(opts)
   opts = opts or {}
   return rb.widget {
     name = opts.name or "front_app",
-    padding_left = 10,
-    icon = { drawing = false },
-    label = { font = theme.fonts.bold },
+    style = { padding = theme.padding, font = theme.fonts.bold, margin = { left = 10 } },
+    state = "",
     on = {
-      front_app_switched = function(self, env)
-        self:set { label = { string = env.app } }
+      -- Also sent once when the bar starts.
+      front_app_changed = function(_, env)
+        return env.app
       end,
     },
+    view = function(app)
+      return { app }
+    end,
   }
 end

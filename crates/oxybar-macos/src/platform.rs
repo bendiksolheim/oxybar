@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 
+use objc2_app_kit::NSWorkspace;
 use objc2_foundation::MainThreadMarker;
-use oxybar_core::platform::{Display, Platform, TextMetrics, WindowChange, WindowKey};
+use oxybar_core::platform::{Battery, Display, Platform, TextMetrics, WindowChange, WindowKey};
 use oxybar_core::style::Font;
 
 use crate::draw::{self, Fonts};
@@ -37,6 +38,15 @@ impl MacPlatform {
 impl Platform for MacPlatform {
     fn displays(&mut self) -> Vec<Display> {
         crate::displays::query(self.cid, self.mtm)
+    }
+
+    fn front_app(&mut self) -> Option<String> {
+        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        app.localizedName().map(|s| s.to_string())
+    }
+
+    fn battery(&mut self) -> Option<Battery> {
+        crate::battery::query()
     }
 
     fn measure_text(&mut self, text: &str, font: &Font) -> TextMetrics {

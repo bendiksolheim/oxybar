@@ -13,6 +13,7 @@ use objc2_app_kit::{
     NSRunningApplication, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceApplicationKey,
     NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
 };
+use objc2_core_foundation::{CFRetained, CFRunLoop, kCFRunLoopCommonModes};
 use objc2_core_graphics::{CGDisplayChangeSummaryFlags, CGDisplayRegisterReconfigurationCallback};
 use objc2_foundation::{
     NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSOperationQueue, NSString,
@@ -72,6 +73,10 @@ unsafe extern "C-unwind" fn on_display_change(_did: u32, flags: CGDisplayChangeS
     }
 }
 
+unsafe extern "C-unwind" fn on_power_change(_user: *mut c_void) {
+    post(PlatformEvent::PowerChanged);
+}
+
 fn observe(center: &NSNotificationCenter, name: Option<&NSString>, f: impl Fn(&NSNotification) + 'static) {
     let block = RcBlock::new(move |n: NonNull<NSNotification>| f(unsafe { n.as_ref() }));
     let token = unsafe {
@@ -104,6 +109,12 @@ pub fn install(sender: EventSender) {
             &mut handler,
         );
         CGDisplayRegisterReconfigurationCallback(Some(on_display_change), ptr::null_mut());
+        // The run loop retains the source, which lives as long as the process.
+        if let (Some(run_loop), Some(source)) =
+            (CFRunLoop::main(), IOPSNotificationCreateRunLoopSource(on_power_change, ptr::null_mut()))
+        {
+            run_loop.add_source(Some(&CFRetained::from_raw(source)), kCFRunLoopCommonModes);
+        }
     }
 
     let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
@@ -113,7 +124,7 @@ pub fn install(sender: EventSender) {
         observe(&workspace, Some(NSWorkspaceDidWakeNotification), |_| post(PlatformEvent::SystemWoke));
         observe(&workspace, Some(NSWorkspaceDidActivateApplicationNotification), |n| {
             if let Some(name) = front_app_name(n) {
-                post(PlatformEvent::FrontAppSwitched(name));
+                post(PlatformEvent::FrontAppChanged(name));
             }
         });
     }
