@@ -2,8 +2,18 @@
 
 use crate::event::Waker;
 use crate::geometry::Rect;
-use crate::platform::{Display, Platform, TextMetrics, WindowChange};
-use crate::style::Font;
+use crate::model::Item;
+use crate::platform::{Battery, Display, Platform, TextMetrics, WindowChange};
+use crate::style::{Font, Position, TextStyle};
+use crate::value::Color;
+use crate::view::{Text, View};
+
+/// An item showing plain texts.
+pub fn item(name: &str, position: Position, texts: &[&str]) -> Item {
+    let text = |s: &&str| Text { string: (*s).into(), style: TextStyle::inherit(&Font::default(), Color::WHITE) };
+    let view = View { content: texts.iter().map(text).collect(), ..View::default() };
+    Item { name: name.into(), position, view: Some(view), ..Item::default() }
+}
 
 /// Every character is 10px wide; ascent 10, descent 4.
 pub fn metrics(text: &str) -> TextMetrics {
@@ -30,11 +40,13 @@ pub fn display(id: u32, arrangement: usize, x: f64) -> Display {
 pub struct FakePlatform {
     pub displays: Vec<Display>,
     pub applied: Vec<Vec<WindowChange>>,
+    pub front_app: Option<String>,
+    pub battery: Option<Battery>,
 }
 
 impl FakePlatform {
     pub fn new() -> Self {
-        FakePlatform { displays: vec![display(1, 1, 0.0)], applied: vec![] }
+        FakePlatform { displays: vec![display(1, 1, 0.0)], ..FakePlatform::default() }
     }
 
     pub fn take(&mut self) -> Vec<WindowChange> {
@@ -45,6 +57,12 @@ impl FakePlatform {
 impl Platform for FakePlatform {
     fn displays(&mut self) -> Vec<Display> {
         self.displays.clone()
+    }
+    fn front_app(&mut self) -> Option<String> {
+        self.front_app.clone()
+    }
+    fn battery(&mut self) -> Option<Battery> {
+        self.battery
     }
     fn measure_text(&mut self, text: &str, _font: &Font) -> TextMetrics {
         metrics(text)

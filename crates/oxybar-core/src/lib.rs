@@ -18,6 +18,7 @@ pub mod scene;
 pub mod style;
 pub mod timers;
 pub mod value;
+pub mod view;
 pub mod world;
 
 #[cfg(test)]

@@ -2,26 +2,22 @@
 
 use mlua::Function;
 
-use crate::anim::{Animator, Curve};
-use crate::model::{ItemKind, Model, ModelError, Target};
+use crate::anim::Animator;
+use crate::lua::{Instance, Task, Timer};
+use crate::model::Model;
 use crate::platform::Display;
 use crate::timers::Timers;
 use crate::value::Value;
-
-#[derive(Debug, Clone)]
-pub struct Subscription {
-    pub event: String,
-    /// Item-scoped subscriptions also receive that item's mouse events.
-    pub item: Option<String>,
-    pub func: Function,
-}
+use crate::view::View;
 
 /// Work the event loop must do on behalf of Lua.
 #[derive(Debug)]
 pub enum Effect {
+    /// Run a command, then resume the task that waits for it.
     Exec {
         cmd: String,
-        callback: Option<Function>,
+        timeout: f64,
+        task: Task,
     },
     Trigger {
         event: String,
@@ -34,12 +30,13 @@ pub enum Effect {
 #[derive(Debug, Default)]
 pub struct World {
     pub model: Model,
+    /// The widgets on the bar in screen order. Each has an item in the model by the same name.
+    pub widgets: Vec<Instance>,
     pub animator: Animator,
-    pub timers: Timers<Function>,
-    pub subscriptions: Vec<Subscription>,
+    pub timers: Timers<Timer>,
+    /// From `oxybar.subscribe`: event names and their handlers.
+    pub subscriptions: Vec<(String, Function)>,
     pub effects: Vec<Effect>,
-    /// Set while inside `oxybar.animate`.
-    pub animation: Option<(Curve, f64)>,
     pub now: f64,
     pub displays: Vec<Display>,
     /// The model changed since the last render.
@@ -49,115 +46,62 @@ pub struct World {
 }
 
 impl World {
-    /// Sets a property, animating it if inside an animation block and the value can be interpolated.
-    pub fn set_prop(&mut self, target: &Target, path: &str, value: &Value) -> Result<(), ModelError> {
-        let current = self.model.get(target, path)?;
-        self.model.set(target, path, value)?;
-        self.dirty = true;
-        let to = self.model.get(target, path)?;
-        match self.animation {
-            Some((curve, duration)) if duration > 0.0 && current.can_interpolate(&to) => {
-                self.model.set(target, path, &current)?;
-                self.animator.add(target.clone(), path, current, to, (curve, duration), self.now);
-            }
-            _ => self.animator.cancel(target, path),
-        }
-        Ok(())
-    }
-
-    pub fn add_item(&mut self, name: &str, kind: ItemKind) -> Result<(), ModelError> {
-        self.model.add(name, kind)?;
-        self.dirty = true;
-        Ok(())
-    }
-
-    /// Advances animations to `now`.
-    pub fn step_animations(&mut self, now: f64) {
-        self.now = now;
-        for (target, path, value) in self.animator.step(now) {
-            // Items are never removed, and the value came from the same property.
-            self.model.set(&target, &path, &value).expect("animating a property that exists");
+    /// Shows a widget's new view, or starts moving towards it.
+    pub fn show(&mut self, name: &str, view: Option<View>) {
+        let item = self.model.item_mut(name).expect("every widget has an item");
+        let view = self.animator.show(name, item.view.as_ref(), view, self.now);
+        if view != item.view {
+            item.view = view;
             self.dirty = true;
         }
     }
 
-    /// Subscriptions matching an event; item-scoped events only reach that item's subscribers.
-    pub fn subscribers(&self, event: &str, only_item: Option<&str>) -> Vec<Subscription> {
-        self.subscriptions
-            .iter()
-            .filter(|s| s.event == event && (only_item.is_none() || s.item.as_deref() == only_item))
-            .cloned()
-            .collect()
+    /// Advances transitions to `now`.
+    pub fn step_animations(&mut self, now: f64) {
+        self.now = now;
+        for (name, view) in self.animator.step(now) {
+            self.model.item_mut(&name).expect("items are never removed").view = Some(view);
+            self.dirty = true;
+        }
+    }
+
+    /// The `oxybar.subscribe` handlers for an event.
+    pub fn subscribers(&self, event: &str) -> Vec<Function> {
+        self.subscriptions.iter().filter(|(e, _)| e == event).map(|(_, f)| f.clone()).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mlua::Lua;
+    use crate::anim::Curve;
+    use crate::style::{Position, Transition};
+    use crate::testutil::item;
 
-    fn world() -> World {
+    #[test]
+    fn views_are_shown_and_animated() {
         let mut w = World::default();
-        w.add_item("a", ItemKind::Item).unwrap();
-        w
-    }
-
-    fn a() -> Target {
-        Target::Item("a".into())
-    }
-
-    #[test]
-    fn plain_set_is_immediate() {
-        let mut w = world();
-        w.set_prop(&a(), "width", &Value::from(10.0)).unwrap();
-        assert_eq!(w.model.get(&a(), "width").unwrap(), Value::from(10.0));
+        w.model.add(item("a", Position::Left, &[])).unwrap();
+        let gap = |w: &World| w.model.item("a").unwrap().view.as_ref().unwrap().style.gap;
+        let mut view = View::default();
+        w.show("a", Some(view.clone()));
+        assert!(!w.dirty, "nothing changed");
+        view.style.gap = 10.0;
+        w.show("a", Some(view.clone()));
         assert!(w.dirty);
-        assert!(w.set_prop(&a(), "nope", &Value::Nil).is_err());
-        assert!(w.set_prop(&a(), "width", &Value::from("x")).is_err());
-    }
+        assert_eq!(gap(&w), 10.0);
 
-    #[test]
-    fn animated_set_tweens() {
-        let mut w = world();
-        w.set_prop(&a(), "padding_left", &Value::from(0.0)).unwrap();
-        w.animation = Some((Curve::Linear, 1.0));
-        w.set_prop(&a(), "padding_left", &Value::from(10.0)).unwrap();
-        // Strings cannot be tweened and change immediately.
-        w.set_prop(&a(), "label.string", &Value::from("x")).unwrap();
-        assert_eq!(w.model.get(&a(), "padding_left").unwrap(), Value::from(0.0));
-        assert_eq!(w.model.get(&a(), "label.string").unwrap(), Value::from("x"));
+        view.style.gap = 20.0;
+        view.style.transition = Transition { duration: 1.0, curve: Curve::Linear };
+        w.show("a", Some(view));
         w.dirty = false;
         w.step_animations(0.5);
-        assert_eq!(w.model.get(&a(), "padding_left").unwrap(), Value::from(5.0));
         assert!(w.dirty);
+        assert_eq!(gap(&w), 15.0);
         w.step_animations(1.0);
         assert!(!w.animator.is_active());
-        // A direct set cancels a running animation.
-        w.set_prop(&a(), "padding_left", &Value::from(20.0)).unwrap();
-        w.animation = None;
-        w.set_prop(&a(), "padding_left", &Value::from(3.0)).unwrap();
-        assert!(!w.animator.is_active());
-    }
-
-    #[test]
-    fn duplicate_items() {
-        let mut w = world();
-        assert!(w.add_item("a", ItemKind::Item).is_err());
-    }
-
-    #[test]
-    fn subscriptions() {
-        let lua = Lua::new();
-        let f: Function = lua.load("return function() end").eval().unwrap();
-        let mut w = world();
-        let sub = |event: &str, item: Option<&str>| Subscription {
-            event: event.into(),
-            item: item.map(Into::into),
-            func: f.clone(),
-        };
-        w.subscriptions = vec![sub("x", None), sub("x", Some("a")), sub("y", Some("b"))];
-        assert_eq!(w.subscribers("x", None).len(), 2);
-        assert_eq!(w.subscribers("x", Some("a")).len(), 1);
-        assert_eq!(w.subscribers("y", Some("a")).len(), 0);
+        w.dirty = false;
+        w.show("a", None);
+        assert!(w.dirty && w.model.item("a").unwrap().view.is_none());
     }
 }

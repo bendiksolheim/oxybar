@@ -25,6 +25,21 @@ class Oxybar < Formula
 
   def install
     bin.install "oxybar"
+    pkgshare.install "types"
+    (pkgshare/"luarc.json").write <<~JSON
+      {
+        "\$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
+        "runtime.version": "Lua 5.4",
+        "workspace.library": ["#{opt_pkgshare}/types"]
+      }
+    JSON
+  end
+
+  def caveats
+    <<~EOS
+      For completion and type checking of your config in editors with lua-language-server:
+        cp -i #{opt_pkgshare}/luarc.json ~/.config/oxybar/.luarc.json
+    EOS
   end
 
   # Restarts after a crash or an error, but not after \`oxybar exit\`.
@@ -39,6 +54,7 @@ class Oxybar < Formula
 
   test do
     assert_match "oxybar #{version}", shell_output("#{bin}/oxybar --version")
+    assert_path_exists pkgshare/"types/oxybar.lua"
   end
 end
 FORMULA

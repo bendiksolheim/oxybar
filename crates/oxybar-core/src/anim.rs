@@ -1,13 +1,14 @@
-//! Property animation: tweens between [`Value`]s along easing curves.
+//! Transitions: moving a widget from what it shows now to its new view along an easing curve.
 //!
-//! A new tween on a property that is already animating is chained: it starts where the last
-//! one ends, both in value and in time, like SketchyBar.
+//! A new view during a transition starts from what is on screen at that moment, so an
+//! interrupted transition changes direction smoothly.
 
+use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_2;
 
-use crate::model::Target;
 use crate::string_enum;
-use crate::value::Value;
+use crate::value::Lerp;
+use crate::view::View;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Curve {
@@ -37,26 +38,17 @@ impl Curve {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Tween {
-    pub target: Target,
-    pub path: String,
-    pub from: Value,
-    pub to: Value,
-    pub curve: Curve,
-    pub start: f64,
-    pub duration: f64,
+#[derive(Debug)]
+struct Tween {
+    from: View,
+    to: View,
+    start: f64,
 }
 
-impl Tween {
-    fn end(&self) -> f64 {
-        self.start + self.duration
-    }
-}
-
+/// The running transitions, by widget name.
 #[derive(Debug, Default)]
 pub struct Animator {
-    tweens: Vec<Tween>,
+    tweens: BTreeMap<String, Tween>,
 }
 
 impl Animator {
@@ -64,49 +56,36 @@ impl Animator {
         !self.tweens.is_empty()
     }
 
-    fn last(&self, target: &Target, path: &str) -> Option<&Tween> {
-        self.tweens.iter().rev().find(|t| &t.target == target && t.path == path)
+    /// Moves a widget showing `shown` towards `next`. Returns what to show right away.
+    pub fn show(&mut self, name: &str, shown: Option<&View>, next: Option<View>, now: f64) -> Option<View> {
+        if self.tweens.get(name).is_some_and(|t| Some(&t.to) == next.as_ref()) {
+            return shown.cloned();
+        }
+        self.tweens.remove(name);
+        if let (Some(from), Some(to)) = (shown, &next)
+            && to.style.transition.duration > 0.0
+        {
+            let first = from.lerp(to, 0.0);
+            // Equal when only things that cannot be interpolated differ.
+            if first != *to {
+                self.tweens.insert(name.to_owned(), Tween { from: from.clone(), to: to.clone(), start: now });
+                return Some(first);
+            }
+        }
+        next
     }
 
-    /// Queues a tween from `current` to `to`, chained after any running tween on the same property.
-    pub fn add(
-        &mut self,
-        target: Target,
-        path: &str,
-        current: Value,
-        to: Value,
-        (curve, duration): (Curve, f64),
-        now: f64,
-    ) {
-        let (from, start) = match self.last(&target, path) {
-            Some(prev) => (prev.to.clone(), prev.end().max(now)),
-            None => (current, now),
-        };
-        self.tweens.push(Tween { target, path: path.to_owned(), from, to, curve, start, duration });
-    }
-
-    /// Stops animating a property (for example because it was set directly).
-    pub fn cancel(&mut self, target: &Target, path: &str) {
-        self.tweens.retain(|t| !(&t.target == target && t.path == path));
-    }
-
-    /// Values to apply at time `now`. Finished tweens are removed after emitting their end value.
-    pub fn step(&mut self, now: f64) -> Vec<(Target, String, Value)> {
+    /// The views to show at time `now`. Finished transitions end on exactly their new view.
+    pub fn step(&mut self, now: f64) -> Vec<(String, View)> {
         let mut out = Vec::new();
-        let mut finished = Vec::new();
-        for (i, t) in self.tweens.iter().enumerate() {
-            if now < t.start {
-                continue;
-            }
-            let progress = if t.duration > 0.0 { (now - t.start) / t.duration } else { 1.0 };
-            out.push((t.target.clone(), t.path.clone(), t.from.lerp(&t.to, t.curve.ease(progress))));
-            if progress >= 1.0 {
-                finished.push(i);
-            }
-        }
-        for i in finished.into_iter().rev() {
-            self.tweens.remove(i);
-        }
+        self.tweens.retain(|name, t| {
+            let transition = &t.to.style.transition;
+            let progress = (now - t.start) / transition.duration;
+            let done = progress >= 1.0;
+            let view = if done { t.to.clone() } else { t.from.lerp(&t.to, transition.curve.ease(progress)) };
+            out.push((name.clone(), view));
+            !done
+        });
         out
     }
 }
@@ -114,7 +93,8 @@ impl Animator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::value::{Color, Leaf};
+    use crate::style::Transition;
+    use crate::value::{Leaf, Value};
 
     #[test]
     fn curves_start_at_zero_and_end_at_one() {
@@ -127,45 +107,55 @@ mod tests {
         assert_eq!(Curve::Quadratic.ease(0.5), 0.25);
         assert_eq!(Curve::default(), Curve::Linear);
         assert_eq!(Curve::from_value(&[], &Value::from("tanh")), Ok(Curve::Tanh));
-        assert_eq!(Curve::Exp.to_value(), Value::from("exp"));
+    }
+
+    /// A view with the given gap, reached in `duration` seconds.
+    fn view(gap: f64, duration: f64) -> View {
+        let mut v = View::default();
+        v.style.gap = gap;
+        v.style.transition = Transition { duration, curve: Curve::Linear };
+        v
+    }
+
+    fn gaps(a: &mut Animator, now: f64) -> Vec<f64> {
+        a.step(now).into_iter().map(|(_, v)| v.style.gap).collect()
     }
 
     #[test]
-    fn tweens_interpolate_and_finish() {
+    fn moves_and_finishes() {
         let mut a = Animator::default();
-        let t = Target::Item("a".into());
-        a.add(t.clone(), "width", Value::from(0.0), Value::from(100.0), (Curve::Linear, 1.0), 10.0);
+        assert_eq!(a.show("a", Some(&view(0.0, 0.0)), Some(view(100.0, 1.0)), 10.0), Some(view(0.0, 1.0)));
         assert!(a.is_active());
-        assert_eq!(a.step(10.5), vec![(t.clone(), "width".into(), Value::from(50.0))]);
-        assert_eq!(a.step(11.5), vec![(t.clone(), "width".into(), Value::from(100.0))]);
+        assert_eq!(gaps(&mut a, 10.5), [50.0]);
+        assert_eq!(a.step(11.5), [("a".to_owned(), view(100.0, 1.0))]);
         assert!(!a.is_active());
     }
 
     #[test]
-    fn chained_tweens_wait_for_each_other() {
+    fn redirects_from_what_is_shown() {
         let mut a = Animator::default();
-        let t = Target::Bar;
-        a.add(t.clone(), "color", Value::Color(Color(0)), Value::Color(Color(0xff000000)), (Curve::Linear, 1.0), 0.0);
-        a.add(t.clone(), "color", Value::Nil, Value::Color(Color(0)), (Curve::Linear, 1.0), 0.5);
-        let at = |a: &mut Animator, now| a.step(now).into_iter().map(|(_, _, v)| v).collect::<Vec<_>>();
-        assert_eq!(at(&mut a, 0.5), vec![Value::Color(Color(0x80000000))]);
-        assert_eq!(at(&mut a, 1.0), vec![Value::Color(Color(0xff000000)), Value::Color(Color(0xff000000))]);
-        assert_eq!(at(&mut a, 1.5), vec![Value::Color(Color(0x80000000))]);
-        assert_eq!(at(&mut a, 2.0), vec![Value::Color(Color(0))]);
-        assert!(!a.is_active());
+        a.show("a", Some(&view(0.0, 0.0)), Some(view(100.0, 1.0)), 0.0);
+        let half = a.step(0.5).remove(0).1;
+        // Rendering the same view again leaves the transition alone.
+        assert_eq!(a.show("a", Some(&half), Some(view(100.0, 1.0)), 0.5), Some(half.clone()));
+        assert_eq!(gaps(&mut a, 0.75), [75.0]);
+        // Going back starts from the middle.
+        assert_eq!(a.show("a", Some(&half), Some(view(0.0, 1.0)), 1.0), Some(half));
+        assert_eq!(gaps(&mut a, 1.5), [25.0]);
     }
 
     #[test]
-    fn zero_duration_and_cancel() {
+    fn immediate_changes() {
         let mut a = Animator::default();
-        let t = Target::Bar;
-        a.add(t.clone(), "x", Value::from(0.0), Value::from(1.0), (Curve::Linear, 0.0), 0.0);
-        assert_eq!(a.step(0.0), vec![(t.clone(), "x".into(), Value::from(1.0))]);
-        a.add(t.clone(), "x", Value::from(0.0), Value::from(1.0), (Curve::Linear, 1.0), 0.0);
-        a.add(t.clone(), "y", Value::from(0.0), Value::from(1.0), (Curve::Linear, 1.0), 0.0);
-        a.cancel(&t, "x");
-        assert_eq!(a.step(0.5).len(), 1);
-        a.cancel(&t, "y");
+        // The first view, hiding, no duration, and nothing to interpolate.
+        assert_eq!(a.show("a", None, Some(view(1.0, 1.0)), 0.0), Some(view(1.0, 1.0)));
+        assert_eq!(a.show("a", Some(&view(1.0, 1.0)), None, 0.0), None);
+        assert_eq!(a.show("a", Some(&view(1.0, 1.0)), Some(view(2.0, 0.0)), 0.0), Some(view(2.0, 0.0)));
+        assert_eq!(a.show("a", Some(&view(1.0, 0.0)), Some(view(1.0, 1.0)), 0.0), Some(view(1.0, 1.0)));
+        assert!(!a.is_active());
+        // Hiding stops a running transition.
+        a.show("a", Some(&view(0.0, 0.0)), Some(view(100.0, 1.0)), 0.0);
+        assert_eq!(a.show("a", Some(&view(0.0, 1.0)), None, 0.5), None);
         assert!(!a.is_active());
     }
 }

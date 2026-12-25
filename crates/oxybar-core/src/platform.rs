@@ -27,6 +27,23 @@ pub struct Display {
     pub fullscreen: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Battery {
+    /// In the same unit as `max_capacity`.
+    pub capacity: f64,
+    pub max_capacity: f64,
+    pub charging: bool,
+    /// Running on a power adapter, which a full battery does without charging.
+    pub plugged_in: bool,
+}
+
+impl Battery {
+    /// How full it is, as a whole number.
+    pub fn percent(&self) -> f64 {
+        (100.0 * self.capacity / self.max_capacity.max(1.0)).round()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct TextMetrics {
     pub width: f64,
@@ -92,7 +109,24 @@ pub enum WindowChange {
 
 pub trait Platform {
     fn displays(&mut self) -> Vec<Display>;
+    /// The name of the frontmost application.
+    fn front_app(&mut self) -> Option<String>;
+    /// The built-in battery, if there is one.
+    fn battery(&mut self) -> Option<Battery>;
     fn measure_text(&mut self, text: &str, font: &Font) -> TextMetrics;
     /// Applies one batch of changes atomically.
     fn apply(&mut self, changes: Vec<WindowChange>);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn battery_percentage() {
+        let battery = |capacity, max_capacity| Battery { capacity, max_capacity, charging: false, plugged_in: false };
+        assert_eq!(battery(87.0, 100.0).percent(), 87.0);
+        assert_eq!(battery(2000.0, 3000.0).percent(), 67.0);
+        assert_eq!(battery(0.0, 0.0).percent(), 0.0);
+    }
 }

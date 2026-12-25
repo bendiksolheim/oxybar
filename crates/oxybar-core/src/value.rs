@@ -1,7 +1,7 @@
 //! Dynamically typed property values and the path-based property system.
 //!
-//! Every style struct implements [`Prop`], so a property can be read or written by a dotted
-//! path such as `label.background.color`. Lua and the animator both go through this.
+//! Every style struct implements [`Prop`], so Lua can set a property by a dotted path such as
+//! `background.color`. [`Lerp`] is what transitions use to move from one style to another.
 
 use std::fmt;
 
@@ -35,16 +35,6 @@ impl Color {
     pub fn is_visible(self) -> bool {
         self.a() != 0
     }
-
-    /// Interpolates each ARGB channel independently.
-    pub fn lerp(self, to: Color, t: f64) -> Color {
-        let ch = |shift: u32| {
-            let a = f64::from((self.0 >> shift) as u8);
-            let b = f64::from((to.0 >> shift) as u8);
-            ((a + (b - a) * t).round().clamp(0.0, 255.0) as u32) << shift
-        };
-        Color(ch(24) | ch(16) | ch(8) | ch(0))
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -52,8 +42,9 @@ pub enum Value {
     Nil,
     Bool(bool),
     Number(f64),
-    Color(Color),
     Str(String),
+    /// Only in event data; styles are flattened to paths.
+    Table(Vec<(Value, Value)>),
 }
 
 impl Value {
@@ -62,24 +53,9 @@ impl Value {
             Value::Nil => "nil",
             Value::Bool(_) => "boolean",
             Value::Number(_) => "number",
-            Value::Color(_) => "color",
             Value::Str(_) => "string",
+            Value::Table(_) => "table",
         }
-    }
-
-    /// Interpolates numbers and colours; anything else snaps to `to` at the end.
-    pub fn lerp(&self, to: &Value, t: f64) -> Value {
-        match (self, to) {
-            (Value::Number(a), Value::Number(b)) => Value::Number(a + (b - a) * t),
-            (Value::Color(a), Value::Color(b)) => Value::Color(a.lerp(*b, t)),
-            _ if t >= 1.0 => to.clone(),
-            _ => self.clone(),
-        }
-    }
-
-    /// True if [`Value::lerp`] produces intermediate values between the two.
-    pub fn can_interpolate(&self, to: &Value) -> bool {
-        matches!((self, to), (Value::Number(_), Value::Number(_)) | (Value::Color(_), Value::Color(_)))
     }
 }
 
@@ -132,23 +108,16 @@ pub fn invalid(path: &[&str], expected: &'static str, got: &Value) -> PropError 
 /// A property tree node. `path` is relative to this node; `full` is the whole path for errors.
 pub trait Prop {
     fn set_path(&mut self, path: &[&str], full: &[&str], value: &Value) -> Result<(), PropError>;
-    fn get_path(&self, path: &[&str], full: &[&str]) -> Result<Value, PropError>;
 
     fn set(&mut self, path: &str, value: &Value) -> Result<(), PropError> {
         let parts: Vec<&str> = path.split('.').collect();
         self.set_path(&parts, &parts, value)
-    }
-
-    fn get(&self, path: &str) -> Result<Value, PropError> {
-        let parts: Vec<&str> = path.split('.').collect();
-        self.get_path(&parts, &parts)
     }
 }
 
 /// A leaf property: only valid with an empty remaining path.
 pub trait Leaf: Sized {
     fn from_value(path: &[&str], value: &Value) -> Result<Self, PropError>;
-    fn to_value(&self) -> Value;
 }
 
 impl<T: Leaf> Prop for T {
@@ -159,13 +128,6 @@ impl<T: Leaf> Prop for T {
         *self = T::from_value(full, value)?;
         Ok(())
     }
-
-    fn get_path(&self, path: &[&str], full: &[&str]) -> Result<Value, PropError> {
-        if !path.is_empty() {
-            return Err(PropError::UnknownProperty(join(full)));
-        }
-        Ok(self.to_value())
-    }
 }
 
 impl Leaf for f64 {
@@ -175,9 +137,6 @@ impl Leaf for f64 {
             _ => Err(invalid(path, "number", value)),
         }
     }
-    fn to_value(&self) -> Value {
-        Value::Number(*self)
-    }
 }
 
 impl Leaf for bool {
@@ -186,9 +145,6 @@ impl Leaf for bool {
             Value::Bool(b) => Ok(*b),
             _ => Err(invalid(path, "boolean", value)),
         }
-    }
-    fn to_value(&self) -> Value {
-        Value::Bool(*self)
     }
 }
 
@@ -200,9 +156,6 @@ impl Leaf for String {
             _ => Err(invalid(path, "string", value)),
         }
     }
-    fn to_value(&self) -> Value {
-        Value::Str(self.clone())
-    }
 }
 
 /// Formats integral numbers without a trailing `.0`.
@@ -210,20 +163,33 @@ pub fn format_number(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { format!("{n}") }
 }
 
+/// Reads `#rrggbb` and `#rrggbbaa`, as in CSS.
+fn css_color(s: &str) -> Option<Color> {
+    let hex = s.strip_prefix('#').filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let rgba = match hex.len() {
+        6 => format!("{hex}ff"),
+        8 => hex.to_owned(),
+        _ => return None,
+    };
+    u32::from_str_radix(&rgba, 16).ok().map(|c| Color(c.rotate_right(8)))
+}
+
+/// Strings are CSS colours and numbers are `0xAARRGGBB`.
 impl Leaf for Color {
     fn from_value(path: &[&str], value: &Value) -> Result<Self, PropError> {
-        match value {
-            Value::Color(c) => Ok(*c),
-            Value::Number(n) if *n >= 0.0 && *n <= f64::from(u32::MAX) && n.fract() == 0.0 => Ok(Color(*n as u32)),
-            Value::Str(s) => {
-                let hex = s.trim().trim_start_matches("0x").trim_start_matches('#');
-                u32::from_str_radix(hex, 16).map(Color).map_err(|_| invalid(path, "color", value))
+        let color = match value {
+            Value::Number(n) if *n >= 0.0 && *n <= f64::from(u32::MAX) && n.fract() == 0.0 => {
+                let color = Color(*n as u32);
+                // `0xff0000` is a colour whose alpha was forgotten.
+                if !color.is_visible() && color != Color::TRANSPARENT {
+                    return Err(invalid(path, "a color with alpha, such as 0xffrrggbb", value));
+                }
+                Some(color)
             }
-            _ => Err(invalid(path, "color", value)),
-        }
-    }
-    fn to_value(&self) -> Value {
-        Value::Color(*self)
+            Value::Str(s) => css_color(s),
+            _ => None,
+        };
+        color.ok_or_else(|| invalid(path, "0xaarrggbb, \"#rrggbb\" or \"#rrggbbaa\"", value))
     }
 }
 
@@ -236,9 +202,63 @@ impl Leaf for Option<f64> {
             _ => f64::from_value(path, value).map(Some),
         }
     }
-    fn to_value(&self) -> Value {
-        self.map_or(Value::Nil, Value::Number)
+}
+
+/// Values a transition can move between. `t` goes from 0 to 1.
+pub trait Lerp {
+    fn lerp(&self, to: &Self, t: f64) -> Self;
+}
+
+impl Lerp for f64 {
+    fn lerp(&self, to: &f64, t: f64) -> f64 {
+        self + (to - self) * t
     }
+}
+
+/// Interpolates each ARGB channel independently.
+impl Lerp for Color {
+    fn lerp(&self, to: &Color, t: f64) -> Color {
+        let ch = |shift: u32| {
+            let a = f64::from((self.0 >> shift) as u8);
+            let b = f64::from((to.0 >> shift) as u8);
+            (a.lerp(&b, t).round().clamp(0.0, 255.0) as u32) << shift
+        };
+        Color(ch(24) | ch(16) | ch(8) | ch(0))
+    }
+}
+
+/// A computed size is not known here, so changing to or from one is immediate.
+impl Lerp for Option<f64> {
+    fn lerp(&self, to: &Option<f64>, t: f64) -> Option<f64> {
+        match (self, to) {
+            (Some(a), Some(b)) => Some(a.lerp(b, t)),
+            _ => *to,
+        }
+    }
+}
+
+/// Implements [`Lerp`] for a struct whose fields all implement [`Lerp`].
+#[macro_export]
+macro_rules! lerp {
+    ($ty:ident { $($field:ident),* $(,)? }) => {
+        impl $crate::value::Lerp for $ty {
+            fn lerp(&self, to: &Self, t: f64) -> Self {
+                $ty { $($field: self.$field.lerp(&to.$field, t)),* }
+            }
+        }
+    };
+}
+
+/// Implements [`Lerp`] for types with nothing in between: they change immediately.
+#[macro_export]
+macro_rules! snap {
+    ($($ty:ty),* $(,)?) => {
+        $(impl $crate::value::Lerp for $ty {
+            fn lerp(&self, to: &Self, _: f64) -> Self {
+                to.clone()
+            }
+        })*
+    };
 }
 
 /// Implements [`Prop`] for a struct whose fields all implement [`Prop`].
@@ -254,18 +274,8 @@ macro_rules! props {
             ) -> Result<(), $crate::value::PropError> {
                 match path.split_first() {
                     $(Some((&stringify!($field), rest)) => self.$field.set_path(rest, full, value),)*
-                    _ => Err($crate::value::PropError::UnknownProperty($crate::value::join(full))),
-                }
-            }
-
-            fn get_path(
-                &self,
-                path: &[&str],
-                full: &[&str],
-            ) -> Result<$crate::value::Value, $crate::value::PropError> {
-                match path.split_first() {
-                    $(Some((&stringify!($field), rest)) => self.$field.get_path(rest, full),)*
-                    _ => Err($crate::value::PropError::UnknownProperty($crate::value::join(full))),
+                    Some(_) => Err($crate::value::PropError::UnknownProperty($crate::value::join(full))),
+                    None => Err($crate::value::invalid(full, "table", value)),
                 }
             }
         }
@@ -284,11 +294,6 @@ macro_rules! string_enum {
                 match value {
                     $($crate::value::Value::Str(s) if s == $s => Ok($ty::$variant),)*
                     _ => Err($crate::value::invalid(path, concat!($($s, " "),*), value)),
-                }
-            }
-            fn to_value(&self) -> $crate::value::Value {
-                match self {
-                    $($ty::$variant => $crate::value::Value::Str($s.to_owned()),)*
                 }
             }
         }
@@ -325,7 +330,7 @@ mod tests {
     string_enum!(Mode { Fast = "fast", Slow = "slow" });
 
     #[test]
-    fn color_channels_and_lerp() {
+    fn color_channels() {
         let c = Color(0x80ff4000);
         assert_eq!((c.a(), c.r(), c.g(), c.b()), (0x80, 0xff, 0x40, 0x00));
         let (r, g, b, a) = c.rgba();
@@ -333,60 +338,54 @@ mod tests {
         assert!((g - 64.0 / 255.0).abs() < 1e-9 && (a - 128.0 / 255.0).abs() < 1e-9);
         assert!(c.is_visible());
         assert!(!Color::TRANSPARENT.is_visible());
-        assert_eq!(Color(0x00000000).lerp(Color(0xff00ff10), 0.5), Color(0x80008008));
-        assert_eq!(Color::TRANSPARENT.lerp(Color::WHITE, 1.0), Color::WHITE);
     }
 
     #[test]
-    fn value_lerp_and_names() {
-        assert_eq!(Value::Number(0.0).lerp(&Value::Number(10.0), 0.25), Value::Number(2.5));
-        assert_eq!(Value::Color(Color(0)).lerp(&Value::Color(Color(0xff000000)), 1.0), Value::Color(Color(0xff000000)));
-        let a = Value::from("a");
-        let b = Value::from("b");
-        assert_eq!(a.lerp(&b, 0.5), a);
-        assert_eq!(a.lerp(&b, 1.0), b);
-        assert!(Value::from(1.0).can_interpolate(&Value::Number(2.0)));
-        assert!(Value::Color(Color(1)).can_interpolate(&Value::Color(Color(2))));
-        assert!(!a.can_interpolate(&b));
-        let names: Vec<_> = [Value::Nil, Value::from(true), Value::from(1.0), Value::Color(Color(0)), a]
-            .iter()
-            .map(Value::type_name)
-            .collect();
-        assert_eq!(names, ["nil", "boolean", "number", "color", "string"]);
+    fn interpolation() {
+        assert_eq!(0.0.lerp(&10.0, 0.25), 2.5);
+        assert_eq!(Color(0x00000000).lerp(&Color(0xff00ff10), 0.5), Color(0x80008008));
+        assert_eq!(Color::TRANSPARENT.lerp(&Color::WHITE, 1.0), Color::WHITE);
+        assert_eq!(Some(1.0).lerp(&Some(3.0), 0.5), Some(2.0));
+        assert_eq!(Some(1.0).lerp(&None, 0.0), None);
+        assert_eq!(None.lerp(&Some(3.0), 0.0), Some(3.0));
     }
 
     #[test]
-    fn nested_set_and_get() {
+    fn type_names() {
+        let names = [Value::Nil, Value::from(true), Value::from(1.0), Value::from("a"), Value::Table(vec![])]
+            .map(|v| v.type_name());
+        assert_eq!(names, ["nil", "boolean", "number", "string", "table"]);
+    }
+
+    #[test]
+    fn nested_set() {
         let mut o = Outer::default();
         o.set("name", &Value::from("x")).unwrap();
+        assert_eq!(o.name, "x");
         o.set("name", &Value::from(3.0)).unwrap();
         assert_eq!(o.name, "3");
         o.set("color", &Value::from(f64::from(0xff112233u32))).unwrap();
         assert_eq!(o.color, Color(0xff112233));
-        o.set("color", &Value::from("0xff000001")).unwrap();
-        assert_eq!(o.color, Color(0xff000001));
-        o.set("color", &Value::from("#ff000002")).unwrap();
-        assert_eq!(o.get("color").unwrap(), Value::Color(Color(0xff000002)));
-        o.set("color", &Value::Color(Color(7))).unwrap();
-        assert_eq!(o.color, Color(7));
+        o.set("color", &Value::from("#ff0010")).unwrap();
+        assert_eq!(o.color, Color(0xffff0010));
+        o.set("color", &Value::from("#FF001080")).unwrap();
+        assert_eq!(o.color, Color(0x80ff0010));
+        o.set("color", &Value::from(0.0)).unwrap();
+        assert_eq!(o.color, Color::TRANSPARENT);
         o.set("inner.size", &Value::from(4.5)).unwrap();
-        assert_eq!(o.get("inner.size").unwrap(), Value::Number(4.5));
         o.set("inner.on", &Value::from(true)).unwrap();
-        assert!(o.inner.on);
-        o.set("inner.on", &Value::from(false)).unwrap();
-        assert_eq!(o.get("inner.on").unwrap(), Value::Bool(false));
+        assert_eq!(o.inner, Inner { size: 4.5, on: true });
         o.set("width", &Value::from(10.0)).unwrap();
-        assert_eq!(o.get("width").unwrap(), Value::Number(10.0));
+        assert_eq!(o.width, Some(10.0));
         o.set("width", &Value::from("dynamic")).unwrap();
-        assert_eq!(o.get("width").unwrap(), Value::Nil);
+        assert_eq!(o.width, None);
         o.set("width", &Value::from(1.0)).unwrap();
         o.set("width", &Value::Nil).unwrap();
         assert_eq!(o.width, None);
         o.set("mode", &Value::from("slow")).unwrap();
-        assert_eq!(o.get("mode").unwrap(), Value::from("slow"));
+        assert_eq!(o.mode, Mode::Slow);
         o.set("mode", &Value::from("fast")).unwrap();
-        assert_eq!(o.get("mode").unwrap(), Value::from("fast"));
-        assert_eq!(o.get("name").unwrap(), Value::from("3"));
+        assert_eq!(o.mode, Mode::Fast);
     }
 
     #[test]
@@ -394,22 +393,26 @@ mod tests {
         let mut o = Outer::default();
         let unknown = |p: &str| PropError::UnknownProperty(p.to_owned());
         assert_eq!(o.set("nope", &Value::Nil), Err(unknown("nope")));
-        assert_eq!(o.get("nope"), Err(unknown("nope")));
+        assert_eq!(o.set("inner.nope", &Value::Nil), Err(unknown("inner.nope")));
         assert_eq!(o.set("name.deep", &Value::Nil), Err(unknown("name.deep")));
-        assert_eq!(o.get("name.deep"), Err(unknown("name.deep")));
         let bad = |p: &str, e: &'static str, g: &str| PropError::InvalidValue {
             path: p.to_owned(),
             expected: e,
             got: g.to_owned(),
         };
+        assert_eq!(o.set("inner", &Value::from(1.0)), Err(bad("inner", "table", "number")));
         assert_eq!(o.set("inner.size", &Value::from("5")), Err(bad("inner.size", "number", "string")));
         assert_eq!(o.set("inner.size", &Value::Nil), Err(bad("inner.size", "number", "nil")));
         assert_eq!(o.set("inner.on", &Value::from("on")), Err(bad("inner.on", "boolean", "string")));
-        assert_eq!(o.set("inner.on", &Value::from(1.0)), Err(bad("inner.on", "boolean", "number")));
         assert_eq!(o.set("name", &Value::Nil), Err(bad("name", "string", "nil")));
-        assert_eq!(o.set("color", &Value::from(-1.0)), Err(bad("color", "color", "number")));
-        assert_eq!(o.set("color", &Value::from("zz")), Err(bad("color", "color", "string")));
-        assert_eq!(o.set("color", &Value::Nil), Err(bad("color", "color", "nil")));
+        let color = "0xaarrggbb, \"#rrggbb\" or \"#rrggbbaa\"";
+        assert_eq!(o.set("color", &Value::from(-1.0)), Err(bad("color", color, "number")));
+        assert_eq!(o.set("color", &Value::Nil), Err(bad("color", color, "nil")));
+        for s in ["zz", "#zzzzzz", "#fff", "#+f0000", "ff0000", "0xffff0000"] {
+            assert_eq!(o.set("color", &Value::from(s)), Err(bad("color", color, "string")), "{s}");
+        }
+        let forgotten = bad("color", "a color with alpha, such as 0xffrrggbb", "number");
+        assert_eq!(o.set("color", &Value::from(f64::from(0xff0000))), Err(forgotten));
         assert_eq!(o.set("mode", &Value::from("x")), Err(bad("mode", "fast slow ", "string")));
         let msg = bad("a", "number", "nil").to_string();
         assert_eq!(msg, "invalid value for 'a': expected number, got nil");

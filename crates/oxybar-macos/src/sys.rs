@@ -5,9 +5,12 @@
 #![allow(non_snake_case, non_upper_case_globals, dead_code)]
 
 use std::ffi::c_void;
+use std::ptr::NonNull;
 
-use objc2_core_foundation::{CFArray, CFDictionary, CFType, CGPoint, CGRect};
+use objc2::runtime::AnyObject;
+use objc2_core_foundation::{CFArray, CFDictionary, CFRunLoopSource, CFType, CGPoint, CGRect};
 use objc2_core_graphics::CGColorSpace;
+use objc2_foundation::{NSArray, NSDictionary, NSString};
 
 pub type Cid = i32;
 pub type Wid = u32;
@@ -146,6 +149,21 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn CFRelease(cf: *const c_void);
     pub fn CFUUIDCreateString(alloc: *const c_void, uuid: *const c_void) -> *const CFType;
+}
+
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C-unwind" {
+    pub fn IOPSCopyPowerSourcesInfo() -> *mut AnyObject;
+    pub fn IOPSCopyPowerSourcesList(info: *mut AnyObject) -> *mut NSArray<AnyObject>;
+    /// Owned by `info`.
+    pub fn IOPSGetPowerSourceDescription(
+        info: *mut AnyObject,
+        source: *const AnyObject,
+    ) -> *const NSDictionary<NSString, AnyObject>;
+    pub fn IOPSNotificationCreateRunLoopSource(
+        callback: unsafe extern "C-unwind" fn(*mut c_void),
+        context: *mut c_void,
+    ) -> Option<NonNull<CFRunLoopSource>>;
 }
 
 #[link(name = "ColorSync", kind = "framework")]
