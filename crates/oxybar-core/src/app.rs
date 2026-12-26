@@ -35,6 +35,8 @@ struct Running {
     command: Command,
     /// A timer started it.
     timed: bool,
+    /// The same command was started again later, so nobody gets this one's result.
+    superseded: bool,
 }
 
 pub struct App<P: Platform> {
@@ -195,13 +197,14 @@ impl<P: Platform> App<P> {
                 let _ = reply.send(response);
             }
             Event::ProcessDone { id, status, stdout } => {
-                match self.waiting.remove(&id).map(|r| (r.command.cmd, r.command.message)) {
-                    Some((_, Some(message))) => {
+                match self.waiting.remove(&id).map(|r| (r.command.cmd, r.command.message, r.superseded)) {
+                    Some((cmd, Some(_), true)) => tracing::debug!(cmd, "result dropped for a newer one"),
+                    Some((_, Some(message), false)) => {
                         let result = table([("output", Value::Str(stdout)), ("status", f64::from(status).into())]);
                         self.send(&message, &result);
                     }
                     // Nobody else will tell that it failed.
-                    Some((cmd, None)) if status != 0 => tracing::warn!(status, cmd, "command failed"),
+                    Some((cmd, None, _)) if status != 0 => tracing::warn!(status, cmd, "command failed"),
                     // It went well, or it was started before a reload.
                     _ => {}
                 }
@@ -220,6 +223,9 @@ impl<P: Platform> App<P> {
     /// If the message is from a timer (`timed`), commands that an earlier tick started and that are
     /// still running are left out, or slow ones would pile up. Those from clicks and other events
     /// always run: each click may count, and each event may mean there is something new to fetch.
+    ///
+    /// Only the result of the newest of several equal commands is sent. Commands can finish in any
+    /// order, and an older result could otherwise replace a newer one.
     fn handle_message(&mut self, message: &Message, event: &Value, timed: bool) {
         let program = self.program.as_mut().expect("only programs have messages");
         let commands = match program.update(message, event) {
@@ -234,11 +240,14 @@ impl<P: Platform> App<P> {
                 tracing::debug!(cmd = command.cmd, "still running since an earlier tick");
                 continue;
             }
+            for running in self.waiting.values_mut().filter(|r| r.command == command) {
+                running.superseded = true;
+            }
             let id = self.next_process;
             self.next_process += 1;
             let timeout = Duration::from_secs_f64(command.timeout);
             crate::process::spawn(self.shell, id, &command.cmd, timeout, self.sender.clone());
-            self.waiting.insert(id, Running { command, timed });
+            self.waiting.insert(id, Running { command, timed, superseded: false });
         }
     }
 
@@ -650,6 +659,39 @@ mod tests {
         f.app.waiting.retain(|_, r| !r.timed);
         f.app.pump(3.0);
         assert_eq!(f.app.waiting.len(), 4);
+    }
+
+    #[test]
+    fn only_the_newest_of_equal_commands_sends_its_result() {
+        let fields = "state = '',
+            subscriptions = { rb.on('event', 'run') },
+            update = {
+                run = function(s) return s, { rb.exec('sleep 5', 'same'), rb.exec('sleep 5', { 'other', s }) } end,
+                same = function(s, result) return s .. result.output end,
+                other = function(s, _, result) return s .. result.output end,
+            }";
+        let mut f = fixture("newest", &program(fields, "state"));
+        f.app.start(0.0);
+        // Ids go up in the order the commands start. The results are made up, to control their order.
+        let first = f.app.next_process;
+        trigger(&mut f.app, "event");
+        let done = |app: &mut App<_>, id, out: &str| {
+            app.sender().send(Event::ProcessDone { id, status: 0, stdout: out.into() });
+            app.pump(0.0);
+        };
+        // Other data makes it another command.
+        done(&mut f.app, first + 1, "a");
+        trigger(&mut f.app, "event");
+        trigger(&mut f.app, "event");
+        // The newest is done first, and the older ones are still ignored after that.
+        done(&mut f.app, first + 4, "b");
+        done(&mut f.app, first, "x");
+        done(&mut f.app, first + 2, "x");
+        assert_eq!(texts(&f.app), ["ab"]);
+        // Nothing is left to supersede, so the next one counts again.
+        trigger(&mut f.app, "event");
+        done(&mut f.app, first + 6, "c");
+        assert_eq!(texts(&f.app), ["abc"]);
     }
 
     #[test]

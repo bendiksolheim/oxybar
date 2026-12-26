@@ -187,6 +187,10 @@ function rb.on(event, message) end
 function rb.every(seconds, message) end
 
 ---A shell command for `update` to return after the state. It runs without blocking the bar.
+---
+---If the same command (equal `cmd`, `message` and `opts`) is started again before it is done, both
+---run, but only the newest one's result is sent, so an old result never replaces a newer one. To
+---get every result, give the messages different data.
 ---@param cmd string
 ---@param message? oxybar.Message Sent with an `oxybar.Result` when the command is done. Without one, a failure is logged.
 ---@param opts? oxybar.ExecOptions
