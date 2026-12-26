@@ -8,7 +8,7 @@ use crate::geometry::{Point, Rect};
 use crate::model::{Item, Model};
 use crate::platform::{Display, TextMetrics};
 use crate::style::{Background, BarPosition, Font, GroupStyle, Level, Position, WidgetStyle};
-use crate::view::{Text, View};
+use crate::view::{Content, Text, View};
 
 pub trait TextMeasurer {
     fn measure(&mut self, text: &str, font: &Font) -> TextMetrics;
@@ -29,23 +29,37 @@ pub struct TextLayout {
     pub background: Option<Rect>,
 }
 
+/// A widget's own box, or a container inside it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ItemLayout {
-    pub name: String,
-    /// Where the item reacts to the mouse: as wide as its box, and the full height of the bar.
+pub struct BoxLayout {
+    /// Where it reacts to the mouse: as wide as the box, and the full height of the bar.
     pub frame: Rect,
     pub background: Option<Rect>,
     /// One per piece of content in the view. `None` takes no room.
-    pub content: Vec<Option<TextLayout>>,
+    pub content: Vec<Option<ContentLayout>>,
 }
 
-impl ItemLayout {
-    /// Everything the item draws, so its layer can be sized to fit.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ContentLayout {
+    Text(TextLayout),
+    Container(BoxLayout),
+}
+
+impl BoxLayout {
+    /// Everything the box draws, so its layer can be sized to fit.
     pub fn bounds(&self) -> Rect {
-        let texts = self.content.iter().flatten();
-        let rects = self.background.iter().chain(texts.filter_map(|t| t.background.as_ref()));
-        rects.fold(self.frame, |acc, r| acc.union(r))
+        let own = self.background.iter().fold(self.frame, |acc, r| acc.union(r));
+        self.content.iter().flatten().fold(own, |acc, content| match content {
+            ContentLayout::Text(text) => text.background.iter().fold(acc, |acc, r| acc.union(r)),
+            ContentLayout::Container(container) => acc.union(&container.bounds()),
+        })
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemLayout {
+    pub name: String,
+    pub root: BoxLayout,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,43 +85,72 @@ pub struct BarLayout {
     pub popups: Vec<PopupLayout>,
 }
 
-/// An item with something to show, and the widths of its parts.
-struct Measured<'a> {
-    item: &'a Item,
+/// A widget's or container's view with something to show, and the widths of its parts.
+struct MeasuredBox<'a> {
     view: &'a View,
-    texts: Vec<Option<(f64, TextMetrics)>>,
+    parts: Vec<Option<Part<'a>>>,
     /// Width of all content and the gaps between.
     content: f64,
     length: f64,
 }
 
-impl Measured<'_> {
-    /// The room the item takes up in a row.
+impl MeasuredBox<'_> {
+    /// The room it takes up in a row.
     fn span(&self) -> f64 {
         self.view.style.margin.total() + self.length
     }
 }
 
-fn measure_text(text: &Text, m: &mut dyn TextMeasurer) -> Option<(f64, TextMetrics)> {
+/// A piece of content that takes up room.
+enum Part<'a> {
+    Text(&'a Text, f64, TextMetrics),
+    Container(MeasuredBox<'a>),
+}
+
+impl Part<'_> {
+    fn span(&self) -> f64 {
+        match self {
+            Part::Text(_, width, _) => *width,
+            Part::Container(m) => m.span(),
+        }
+    }
+}
+
+/// An item with something to show.
+struct Measured<'a> {
+    item: &'a Item,
+    root: MeasuredBox<'a>,
+}
+
+fn measure_text<'a>(text: &'a Text, m: &mut dyn TextMeasurer) -> Option<Part<'a>> {
     let style = &text.style;
     if text.string.is_empty() && style.width.is_none() {
         return None;
     }
     let metrics = m.measure(&text.string, &style.font);
-    Some((style.padding.total() + style.width.unwrap_or(metrics.width), metrics))
+    Some(Part::Text(text, style.padding.total() + style.width.unwrap_or(metrics.width), metrics))
 }
 
-/// `None` if the item takes no room: it has no view, or neither content nor a fixed width.
-fn measure<'a>(item: &'a Item, m: &mut dyn TextMeasurer) -> Option<Measured<'a>> {
-    let view = item.view.as_ref()?;
-    let texts: Vec<_> = view.content.iter().map(|t| measure_text(t, m)).collect();
-    let widths: Vec<f64> = texts.iter().flatten().map(|t| t.0).collect();
+/// `None` if the box takes no room: it has neither content nor a fixed width.
+fn measure_box<'a>(view: &'a View, m: &mut dyn TextMeasurer) -> Option<MeasuredBox<'a>> {
+    let measure = |content: &'a Content| match content {
+        Content::Text(text) => measure_text(text, m),
+        Content::Container(container) => measure_box(&container.view, m).map(Part::Container),
+    };
+    let parts: Vec<_> = view.content.iter().map(measure).collect();
+    let widths: Vec<f64> = parts.iter().flatten().map(Part::span).collect();
     if widths.is_empty() && view.style.width.is_none() {
         return None;
     }
     let content = widths.iter().sum::<f64>() + view.style.gap * widths.len().saturating_sub(1) as f64;
     let length = view.style.width.unwrap_or(view.style.padding.total() + content);
-    Some(Measured { item, view, texts, content, length })
+    Some(MeasuredBox { view, parts, content, length })
+}
+
+/// `None` if the item takes no room, also because it is hidden.
+fn measure<'a>(item: &'a Item, m: &mut dyn TextMeasurer) -> Option<Measured<'a>> {
+    let root = measure_box(item.view.as_ref()?, m)?;
+    Some(Measured { item, root })
 }
 
 /// A horizontal band that boxes are centred in.
@@ -136,7 +179,7 @@ impl Row {
     }
 }
 
-fn layout_text(text: &Text, x: f64, (width, metrics): (f64, TextMetrics), row: Row) -> TextLayout {
+fn layout_text(text: &Text, x: f64, width: f64, metrics: &TextMetrics, row: Row) -> TextLayout {
     let style = &text.style;
     let text_w = width - style.padding.total();
     let row = row.inner(style.height, style.y_offset);
@@ -150,24 +193,32 @@ fn layout_text(text: &Text, x: f64, (width, metrics): (f64, TextMetrics), row: R
     }
 }
 
-/// `x` is where the item's own box starts, inside its margin. `row` is the band of what is
-/// around it, and `full` that of the whole bar or popup row.
-fn layout_item(m: &Measured, x: f64, full: Row, row: Row) -> ItemLayout {
+/// `x` is where the box starts, inside its margin. `row` is the band of what is around it, and
+/// `full` that of the whole bar or popup row.
+fn layout_box(m: &MeasuredBox, x: f64, full: Row, row: Row) -> BoxLayout {
     let s: &WidgetStyle = &m.view.style;
     let row = row.inner(s.height, s.y_offset);
     let mut cursor = x + s.padding.left + s.align.offset(m.length - s.padding.total(), m.content);
-    let place = |(text, measured): (&Text, &Option<(f64, TextMetrics)>)| {
-        let measured = (*measured)?;
-        let layout = layout_text(text, cursor, measured, row);
-        cursor += measured.0 + s.gap;
+    let place = |part: &Option<Part>| {
+        let part = part.as_ref()?;
+        let layout = match part {
+            Part::Text(text, width, metrics) => ContentLayout::Text(layout_text(text, cursor, *width, metrics, row)),
+            Part::Container(m) => ContentLayout::Container(layout_box(m, cursor + m.view.style.margin.left, full, row)),
+        };
+        cursor += part.span() + s.gap;
         Some(layout)
     };
-    ItemLayout {
-        name: m.item.name.clone(),
+    BoxLayout {
         frame: full.rect(x, m.length),
         background: row.background(&s.background, x, m.length),
-        content: m.view.content.iter().zip(&m.texts).map(place).collect(),
+        content: m.parts.iter().map(place).collect(),
     }
+}
+
+/// Places an item whose margin starts at `x`.
+fn layout_item(m: &Measured, x: f64, full: Row, row: Row) -> ItemLayout {
+    let root = layout_box(&m.root, x + m.root.view.style.margin.left, full, row);
+    ItemLayout { name: m.item.name.clone(), root }
 }
 
 /// Something in a row that takes up room.
@@ -180,7 +231,7 @@ impl Node<'_> {
     /// The room it takes up in a row.
     fn span(&self) -> f64 {
         match self {
-            Node::Item(m) => m.span(),
+            Node::Item(m) => m.root.span(),
             Node::Group { style, length, .. } => style.margin.total() + length,
         }
     }
@@ -222,7 +273,7 @@ impl Placer {
     fn place(&mut self, nodes: &[Node], mut x: f64, gap: f64, row: Row) {
         for node in nodes {
             match node {
-                Node::Item(m) => self.items.push(layout_item(m, x + m.view.style.margin.left, self.full, row)),
+                Node::Item(m) => self.items.push(layout_item(m, x, self.full, row)),
                 Node::Group { name, style, children, length } => {
                     let x = x + style.margin.left;
                     let row = row.inner(style.height, style.y_offset);
@@ -311,23 +362,22 @@ fn layout_popup(
     let mut items = Vec::with_capacity(children.len());
     let (mut cursor, mut width, mut height) = (0.0_f64, 0.0_f64, 0.0_f64);
     for child in &children {
-        let margin = child.view.style.margin.left;
         if p.horizontal {
             let row = Row::new(0.0, row_h);
-            items.push(layout_item(child, cursor + margin, row, row));
-            cursor += child.span();
+            items.push(layout_item(child, cursor, row, row));
+            cursor += child.root.span();
             width = cursor;
             height = row_h;
         } else {
             let row = Row::new(cursor, row_h);
-            items.push(layout_item(child, margin, row, row));
+            items.push(layout_item(child, 0.0, row, row));
             cursor += row_h;
-            width = width.max(child.span());
+            width = width.max(child.root.span());
             height = cursor;
         }
     }
 
-    let x = bar.x + host_layout.frame.x + (host_layout.frame.width - width) * align_factor(p.align);
+    let x = bar.x + host_layout.root.frame.x + (host_layout.root.frame.width - width) * align_factor(p.align);
     let y = match model.bar.position {
         BarPosition::Top => bar.max_y() + p.y_offset,
         BarPosition::Bottom => bar.y - height - p.y_offset,
@@ -349,7 +399,7 @@ mod tests {
     use super::*;
     use crate::model::Group;
     use crate::style::{Align, DisplaySel, Edges};
-    use crate::testutil::{FakePlatform, display, item};
+    use crate::testutil::{FakePlatform, container, display, item, text_style};
     use crate::value::Color;
 
     fn model(items: Vec<Item>) -> Model {
@@ -373,11 +423,21 @@ mod tests {
     }
 
     fn frames(bar: &BarLayout) -> Vec<(String, f64, f64)> {
-        bar.items.iter().map(|i| (i.name.clone(), i.frame.x, i.frame.width)).collect()
+        bar.items.iter().map(|i| (i.name.clone(), i.root.frame.x, i.root.frame.width)).collect()
     }
 
     fn solid() -> Background {
         Background { color: Color::WHITE, ..Background::default() }
+    }
+
+    fn text(content: &ContentLayout) -> &TextLayout {
+        let ContentLayout::Text(text) = content else { panic!() };
+        text
+    }
+
+    fn inner(content: &Option<ContentLayout>) -> &BoxLayout {
+        let Some(ContentLayout::Container(container)) = content else { panic!() };
+        container
     }
 
     #[test]
@@ -433,11 +493,11 @@ mod tests {
         style.padding = Edges { left: 6.0, right: 4.0 };
         style.background = solid();
         let bars = run(&model(vec![a]));
-        let a = &bars[0].items[0];
+        let a = &bars[0].items[0].root;
         // 6 + 10 + 5 + 20 + 5 + 10 + 4: the empty text takes neither room nor a gap.
         assert_eq!(a.frame, Rect::new(0.0, 0.0, 60.0, 30.0));
         assert_eq!(a.background, Some(a.frame));
-        let xs: Vec<_> = a.content.iter().map(|t| t.as_ref().map(|t| t.origin.x)).collect();
+        let xs: Vec<_> = a.content.iter().map(|t| t.as_ref().map(|t| text(t).origin.x)).collect();
         assert_eq!(xs, [Some(6.0), None, Some(21.0), Some(46.0)]);
     }
 
@@ -449,27 +509,64 @@ mod tests {
         view.style.align = Align::Right;
         view.style.y_offset = -1.0;
         view.style.background = solid();
-        view.content[0].style.padding = Edges { left: 2.0, right: 3.0 };
-        view.content[0].style.background = solid();
-        view.content[0].style.height = Some(20.0);
-        view.content[1].style.y_offset = 1.0;
-        view.content[1].style.width = Some(40.0);
-        view.content[1].style.align = Align::Center;
+        text_style(&mut view.content[0]).padding = Edges { left: 2.0, right: 3.0 };
+        text_style(&mut view.content[0]).background = solid();
+        text_style(&mut view.content[0]).height = Some(20.0);
+        text_style(&mut view.content[1]).y_offset = 1.0;
+        text_style(&mut view.content[1]).width = Some(40.0);
+        text_style(&mut view.content[1]).align = Align::Center;
         let bars = run(&model(vec![a]));
-        let a = &bars[0].items[0];
+        let a = &bars[0].items[0].root;
         // icon 2+10+3 = 15, label 40 → content 55 right-aligned in 100.
         assert_eq!(a.frame, Rect::new(1000.0 - 100.0, 0.0, 100.0, 30.0));
-        let icon = a.content[0].as_ref().unwrap();
+        let icon = text(a.content[0].as_ref().unwrap());
         assert_eq!(icon.clip, Rect::new(947.0, 7.0, 10.0, 14.0));
         assert_eq!(icon.origin, Point::new(947.0, 17.0));
         assert_eq!(icon.background, Some(Rect::new(945.0, 4.0, 15.0, 20.0)));
-        let label = a.content[1].as_ref().unwrap();
+        let label = text(a.content[1].as_ref().unwrap());
         assert_eq!(label.clip, Rect::new(960.0, 8.0, 40.0, 14.0));
         assert_eq!(label.origin, Point::new(970.0, 18.0));
         assert_eq!(label.background, None);
         // The box moves with its content, but the mouse still finds the item at the bar's edge.
         assert_eq!(a.background, Some(Rect::new(900.0, -1.0, 100.0, 30.0)));
         assert_eq!(a.bounds(), Rect::new(900.0, -1.0, 100.0, 31.0));
+    }
+
+    #[test]
+    fn containers_are_boxes_inside_a_widget() {
+        let mut a = item("a", Position::Left, &["x", "y"]);
+        let view = a.view.as_mut().unwrap();
+        view.style = WidgetStyle { gap: 5.0, padding: Edges { left: 2.0, right: 2.0 }, ..WidgetStyle::default() };
+        view.style.height = Some(20.0);
+        let style = WidgetStyle {
+            margin: Edges { left: 1.0, right: 3.0 },
+            padding: Edges { left: 4.0, right: 4.0 },
+            gap: 2.0,
+            y_offset: 6.0,
+            background: solid(),
+            ..WidgetStyle::default()
+        };
+        let deep = container(WidgetStyle { width: Some(50.0), align: Align::Right, ..WidgetStyle::default() }, &["zz"]);
+        let mut outer = container(style, &["b"]);
+        outer.view.content.push(Content::Container(deep));
+        let empty = container(WidgetStyle { margin: Edges { left: 9.0, right: 9.0 }, ..WidgetStyle::default() }, &[""]);
+        view.content.splice(1..1, [outer, empty].map(Content::Container));
+
+        let a = &run(&model(vec![a]))[0].items[0].root;
+        // 2 + 10 + 5 + (1 + 70 + 3) + 5 + 10 + 2: the empty container takes neither room nor a gap.
+        assert_eq!(a.frame, Rect::new(0.0, 0.0, 108.0, 30.0));
+        assert_eq!(a.content[2], None);
+        assert_eq!(text(a.content[3].as_ref().unwrap()).origin.x, 96.0);
+        // The box is as high as the widget and moves, but reacts to the mouse over the whole bar.
+        let outer = inner(&a.content[1]);
+        assert_eq!(outer.frame, Rect::new(18.0, 0.0, 70.0, 30.0));
+        assert_eq!(outer.background, Some(Rect::new(18.0, 11.0, 70.0, 20.0)));
+        assert_eq!(text(outer.content[0].as_ref().unwrap()).origin, Point::new(22.0, 24.0));
+        let deep = inner(&outer.content[1]);
+        assert_eq!(deep.frame, Rect::new(34.0, 0.0, 50.0, 30.0));
+        assert_eq!(text(deep.content[0].as_ref().unwrap()).origin.x, 64.0);
+        // The widget's layer has room for the container that sticks out below.
+        assert_eq!(a.bounds(), Rect::new(0.0, 0.0, 108.0, 31.0));
     }
 
     #[test]
@@ -547,9 +644,9 @@ mod tests {
         let groups: Vec<_> = bar.groups.iter().map(|g| (g.name.as_str(), g.rect)).collect();
         // The group's own height and offset apply to everything inside.
         assert_eq!(groups, [("g0", Rect::new(10.0, 6.0, 66.0, 20.0)), ("g1", Rect::new(35.0, 6.0, 37.0, 20.0))]);
-        assert_eq!(bar.items[0].background, Some(Rect::new(13.0, 6.0, 20.0, 20.0)));
-        assert_eq!(bar.items[1].background, Some(Rect::new(41.0, 11.0, 30.0, 10.0)));
-        assert_eq!(bar.items[0].frame.height, 30.0);
+        assert_eq!(bar.items[0].root.background, Some(Rect::new(13.0, 6.0, 20.0, 20.0)));
+        assert_eq!(bar.items[1].root.background, Some(Rect::new(41.0, 11.0, 30.0, 10.0)));
+        assert_eq!(bar.items[0].root.frame.height, 30.0);
         m.groups[1].style.background = Background::default();
         assert_eq!(run(&m)[0].groups.len(), 1);
     }
@@ -575,7 +672,7 @@ mod tests {
         assert_eq!(p.host, "host");
         assert_eq!(p.frame, Rect::new(100.0, 32.0, 60.0, 40.0));
         assert_eq!(
-            p.items.iter().map(|i| i.frame).collect::<Vec<_>>(),
+            p.items.iter().map(|i| i.root.frame).collect::<Vec<_>>(),
             [Rect::new(4.0, 0.0, 30.0, 20.0), Rect::new(0.0, 20.0, 60.0, 20.0)]
         );
         m.items[0].popup.align = Align::Right;
@@ -598,7 +695,7 @@ mod tests {
         let bars = run(&m);
         let p = &bars[0].popups[0];
         assert_eq!(p.frame, Rect::new(0.0, 770.0 - 30.0 - 3.0, 34.0, 30.0));
-        assert_eq!(p.items.iter().map(|i| i.frame.x).collect::<Vec<_>>(), [4.0, 24.0]);
+        assert_eq!(p.items.iter().map(|i| i.root.frame.x).collect::<Vec<_>>(), [4.0, 24.0]);
     }
 
     #[test]

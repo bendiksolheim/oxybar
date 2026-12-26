@@ -196,6 +196,7 @@ impl Runtime {
         let mut api = vec![
             ("widget", lua.create_function(|_, t: Table| tree::Widget::parse(&t))),
             ("text", lua.create_function(text)),
+            ("container", lua.create_function(|_, t: Table| view::ContainerSpec::parse(&t))),
             ("map_view", lua.create_function(map_view)),
             ("group", lua.create_function(|_, t: Table| tree::Group::parse(&t))),
         ];
@@ -472,5 +473,17 @@ mod tests {
             let fields = fields.filter(|f| name != "Bar" || !tree::REGIONS.iter().any(|r| r.0 == *f));
             assert_eq!(fields.collect::<Vec<_>>(), properties.split(", ").collect::<Vec<_>>(), "{name}");
         }
+
+        // Containers have the style of widgets, without its last property.
+        let fields = |class: &str| {
+            let class = types.split_once(&format!("---@class oxybar.{class}\n")).unwrap().1;
+            class.lines().map_while(|l| l.strip_prefix("---@field ")).collect::<Vec<_>>()
+        };
+        let widget = fields("WidgetStyle");
+        let (transition, shared) = widget.split_last().unwrap();
+        assert!(transition.starts_with("transition?"));
+        let names =
+            |fields: &[&str]| fields.iter().map(|f| f.split('?').next().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(names(&fields("ContainerStyle")), names(shared));
     }
 }

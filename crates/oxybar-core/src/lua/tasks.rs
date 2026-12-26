@@ -9,9 +9,12 @@ use std::collections::VecDeque;
 use mlua::{Function, IntoLuaMulti, Lua, MultiValue, Table, Thread, UserData};
 
 use super::{EnvFn, Runtime, Shared, view};
+use crate::geometry::Rect;
 use crate::platform::Display;
+use crate::scene::Hit;
 use crate::style::WidgetStyle;
 use crate::value::Value;
+use crate::view::Id;
 use crate::world::Effect;
 
 /// The event a widget with `every` gets at each interval.
@@ -38,12 +41,15 @@ pub struct Instance {
     /// From `oxybar.map_view`, applied to the view in order.
     maps: Vec<Function>,
     on: Vec<(String, Function)>,
+    /// From the containers in the view it shows.
+    container_handlers: view::Handlers,
     state: mlua::Value,
     /// There is a state to show.
     ready: bool,
     /// Mission Control index of the space the widget represents, `0` for none.
     space: u32,
-    hovered: bool,
+    /// While the mouse is over it, the keys of the containers the mouse is in.
+    hovered: Option<Vec<String>>,
     /// A handler is running or waiting for a command.
     busy: bool,
     queue: VecDeque<Job>,
@@ -65,7 +71,20 @@ impl Instance {
             state => (state, VecDeque::new()),
         };
         let ready = queue.is_empty();
-        Instance { name, base, view, maps, on, state, ready, space, hovered: false, busy: false, queue }
+        Instance {
+            name,
+            base,
+            view,
+            maps,
+            on,
+            container_handlers: Vec::new(),
+            state,
+            ready,
+            space,
+            hovered: None,
+            busy: false,
+            queue,
+        }
     }
 
     pub fn is_ready(&self) -> bool {
@@ -113,10 +132,13 @@ pub fn render(lua: &Lua, world: &Shared, index: usize) -> mlua::Result<()> {
         let w = world.borrow();
         let i = &w.widgets[index];
         let functions: Vec<Function> = std::iter::once(&i.view).chain(&i.maps).cloned().collect();
-        (i.name.clone(), i.base.clone(), i.state.clone(), i.hovered, selected(&w.displays, i.space), functions)
+        (i.name.clone(), i.base.clone(), i.state.clone(), i.hovered.clone(), selected(&w.displays, i.space), functions)
     };
     let ctx = lua.create_table()?;
-    ctx.set("hovered", hovered)?;
+    ctx.set("hovered", hovered.is_some())?;
+    let keys = hovered.unwrap_or_default();
+    let is_hovered = move |_: &Lua, key: mlua::Value| Ok(keys.contains(&view::container_key(&key)?));
+    ctx.set("is_hovered", lua.create_function(is_hovered)?)?;
     ctx.set("selected", selected)?;
     let mut value = state;
     for f in &functions {
@@ -126,8 +148,10 @@ pub fn render(lua: &Lua, world: &Shared, index: usize) -> mlua::Result<()> {
             break;
         }
     }
-    let view = view::parse(&value, &base)?;
-    world.borrow_mut().show(&name, view);
+    let (view, handlers) = view::parse(&value, &base)?.unzip();
+    let mut w = world.borrow_mut();
+    w.widgets[index].container_handlers = handlers.unwrap_or_default();
+    w.show(&name, view);
     Ok(())
 }
 
@@ -159,6 +183,25 @@ impl Runtime {
                 self.spawn(func, self.event_env(event, None, env));
             }
         }
+    }
+
+    /// Delivers a mouse event to the innermost container under the mouse that handles it, or else
+    /// to the widget. `env` builds the environment from the area of the one that got it.
+    pub fn dispatch_mouse(&self, event: &str, hit: &Hit, env: impl Fn(Rect) -> Vec<(String, Value)>) {
+        let index = self.widget(&hit.widget);
+        let found = {
+            let w = self.world.borrow();
+            let i = &w.widgets[index];
+            let of_container = |(id, rect): &(Id, Rect)| {
+                let handler = i.container_handlers.iter().find(|(owner, e, _)| owner == id && e == event)?;
+                Some((handler.2.clone(), *rect))
+            };
+            let of_widget = || i.on.iter().find(|(e, _)| e == event).map(|(_, f)| (f.clone(), hit.rect));
+            hit.containers.iter().find_map(of_container).or_else(of_widget)
+        };
+        let Some((func, rect)) = found else { return };
+        let env = self.event_env(event, Some(&hit.widget), &|_| env(rect));
+        self.enqueue(index, Job::Event { func, env, tick: false });
     }
 
     fn event_env(&self, event: &str, widget: Option<&str>, env: &EnvFn) -> Table {
@@ -200,14 +243,14 @@ impl Runtime {
         }
     }
 
-    /// Tells a widget whether the mouse is over it.
-    pub fn set_hovered(&self, name: &str, hovered: bool) {
-        let index = {
-            let mut w = self.world.borrow_mut();
-            let index = w.widgets.iter().position(|i| i.name == name).expect("only widgets are hovered");
-            w.widgets[index].hovered = hovered;
-            index
-        };
+    fn widget(&self, name: &str) -> usize {
+        self.world.borrow().widgets.iter().position(|i| i.name == name).expect("only widgets get mouse events")
+    }
+
+    /// Tells a widget whether the mouse is over it, and over which of its containers with keys.
+    pub fn set_hovered(&self, name: &str, hovered: Option<Vec<String>>) {
+        let index = self.widget(name);
+        self.world.borrow_mut().widgets[index].hovered = hovered;
         self.render(index);
     }
 
@@ -334,7 +377,7 @@ mod tests {
     fn shown(rt: &Runtime, name: &str) -> Option<Vec<String>> {
         let w = rt.world.borrow();
         let view = w.model.item(name).unwrap().view.as_ref()?;
-        Some(view.content.iter().map(|t| t.string.clone()).collect())
+        Some(view.content.iter().map(|t| t.text().string.clone()).collect())
     }
 
     /// The commands waiting to run, with the tasks to resume.
@@ -388,7 +431,7 @@ mod tests {
         assert_eq!(shown(&rt, "a"), None);
         // Events and hovering wait for the first state.
         rt.dispatch("x", None, &none);
-        rt.set_hovered("a", true);
+        rt.set_hovered("a", Some(vec![]));
         assert_eq!(finish(&rt, "1:"), "one");
         assert_eq!(shown(&rt, "a"), None);
         assert_eq!(finish(&rt, ":2"), "two");
@@ -433,11 +476,28 @@ mod tests {
             return oxybar.map_view(oxybar.map_view(base, add("1")), add("2"))
         end)()"#);
         assert_eq!(shown(&rt, "a").unwrap(), ["x", "1false", "2false"]);
-        rt.set_hovered("a", true);
+        rt.set_hovered("a", Some(vec![]));
         assert_eq!(shown(&rt, "a").unwrap(), ["x", "hovered", "1true", "2true"]);
         // Hidden widgets are not mapped.
         rt.dispatch("hide", None, &none);
         assert_eq!(shown(&rt, "a"), None);
+    }
+
+    #[test]
+    fn views_know_which_containers_are_hovered() {
+        let rt = rt(r#"oxybar.widget {
+            name = "a",
+            state = 1,
+            on = { bad = function() return {} end },
+            view = function(key, ctx) return { tostring(ctx.hovered), tostring(ctx.is_hovered(key)) } end,
+        }"#);
+        assert_eq!(shown(&rt, "a").unwrap(), ["false", "false"]);
+        rt.set_hovered("a", Some(vec!["2".into()]));
+        assert_eq!(shown(&rt, "a").unwrap(), ["true", "false"]);
+        rt.set_hovered("a", Some(vec!["2".into(), "1".into()]));
+        assert_eq!(shown(&rt, "a").unwrap(), ["true", "true"]);
+        let out = logs(None, || rt.dispatch("bad", None, &none));
+        assert!(out.contains("a container's key must be a string or a number, got table"), "{out}");
     }
 
     #[test]

@@ -8,12 +8,11 @@ use std::time::{Duration, Instant};
 
 use crate::config::{Stamp, stamp};
 use crate::event::{Event, EventSender, MouseEvent, MouseKind, PlatformEvent, Waker, modifier_names};
-use crate::geometry::Rect;
 use crate::ipc::{Request, Response};
 use crate::layout::layout;
 use crate::lua::{Runtime, Task};
 use crate::platform::{Battery, Platform};
-use crate::scene::{WindowScene, build, diff};
+use crate::scene::{Hit, WindowScene, build, diff};
 use crate::value::Value;
 use crate::world::Effect;
 
@@ -33,7 +32,8 @@ pub struct App<P: Platform> {
     last_check: f64,
     runtime: Runtime,
     scenes: Vec<WindowScene>,
-    hovered: Option<String>,
+    /// The widget under the mouse, and the keys of the containers in it that are too.
+    hovered: Option<(String, Vec<String>)>,
     /// What widgets were last told about.
     battery: Option<Battery>,
     sender: EventSender,
@@ -236,15 +236,9 @@ impl<P: Platform> App<P> {
         });
     }
 
-    /// The top-most item under a global point.
-    fn hit(&self, p: crate::geometry::Point) -> Option<(String, Rect)> {
-        self.scenes
-            .iter()
-            .rev()
-            .filter(|s| s.props.visible)
-            .flat_map(|s| s.hits.iter())
-            .find(|(_, r)| r.contains(p))
-            .cloned()
+    /// The top-most widget or container under a global point.
+    fn hit(&self, p: crate::geometry::Point) -> Option<&Hit> {
+        self.scenes.iter().rev().filter(|s| s.props.visible).flat_map(|s| s.hits.iter()).find(|h| h.contains(p))
     }
 
     fn mouse(&mut self, m: &MouseEvent) {
@@ -252,8 +246,8 @@ impl<P: Platform> App<P> {
         let rt = &self.runtime;
         match m.kind {
             MouseKind::Clicked | MouseKind::Scrolled => {
-                let Some((name, rect)) = hit else { return };
-                rt.dispatch(m.kind.event(), Some(&name), &|_| {
+                let Some(hit) = hit else { return };
+                rt.dispatch_mouse(m.kind.event(), hit, |rect| {
                     vec![
                         ("button".into(), Value::from(m.button.name())),
                         ("modifiers".into(), Value::Str(modifier_names(m.flags))),
@@ -264,18 +258,24 @@ impl<P: Platform> App<P> {
                 });
             }
             MouseKind::Entered | MouseKind::Exited => {
-                let now = hit.map(|h| h.0);
-                if now != self.hovered {
-                    if let Some(old) = &self.hovered {
-                        rt.set_hovered(old, false);
-                        rt.dispatch(MouseKind::Exited.event(), Some(old), &|_| Vec::new());
-                    }
-                    if let Some(new) = &now {
-                        rt.set_hovered(new, true);
-                        rt.dispatch(MouseKind::Entered.event(), Some(new), &|_| Vec::new());
-                    }
-                    self.hovered = now;
+                let now = hit.map(|h| (h.widget.clone(), h.keys()));
+                if now == self.hovered {
+                    return;
                 }
+                let widget = |hovered: &Option<(String, Vec<String>)>| hovered.as_ref().map(|h| h.0.clone());
+                let (old, new) = (widget(&self.hovered), widget(&now));
+                let moved = old != new;
+                if let Some(old) = old.filter(|_| moved) {
+                    rt.set_hovered(&old, None);
+                    rt.dispatch(MouseKind::Exited.event(), Some(&old), &|_| Vec::new());
+                }
+                if let Some((name, keys)) = &now {
+                    rt.set_hovered(name, Some(keys.clone()));
+                }
+                if let Some(new) = new.filter(|_| moved) {
+                    rt.dispatch(MouseKind::Entered.event(), Some(&new), &|_| Vec::new());
+                }
+                self.hovered = now;
             }
         }
     }
@@ -721,6 +721,78 @@ mod tests {
     }
 
     #[test]
+    fn containers_get_their_own_mouse_events() {
+        let config = format!(
+            "{RECORDER}
+            local function rec(who)
+                return function(state, env)
+                    table.insert(seen, who .. ' ' .. env.event .. ' ' .. env.widget .. ' x=' .. env.x)
+                    return state + 1
+                end
+            end
+            oxybar.bar {{ style = {{ height = 30 }}, left = {{ oxybar.widget {{
+                name = 'w',
+                state = 0,
+                on = {{
+                    mouse_clicked = rec('widget'),
+                    mouse_entered = function(_, env) record(env) end,
+                    mouse_exited = function(_, env) record(env) end,
+                }},
+                view = function(state, ctx)
+                    hovered = tostring(ctx.is_hovered('outer')) .. ' ' .. tostring(ctx.is_hovered('inner'))
+                    shown = state
+                    return {{
+                        style = {{ padding = 10 }},
+                        oxybar.container {{
+                            key = 'outer',
+                            on = {{ mouse_clicked = rec('outer'), mouse_scrolled = rec('outer') }},
+                            oxybar.container {{ style = {{ width = 20 }} }},
+                            oxybar.container {{
+                                key = 'inner',
+                                style = {{ width = 20 }},
+                                on = {{ mouse_clicked = rec('inner') }},
+                            }},
+                        }},
+                    }}
+                end,
+            }} }} }}"
+        );
+        let mut f = fixture("containers", &config);
+        f.app.start(0.0);
+        let mut mouse = |kind, x: f64| {
+            let (location, button) = (Point::new(x, 10.0), MouseButton::Left);
+            platform(&mut f.app, PlatformEvent::Mouse(MouseEvent { kind, location, button, flags: 0, delta: 0.0 }));
+            let globals = f.app.runtime.lua.globals();
+            (globals.get::<String>("hovered").unwrap(), globals.get::<u32>("shown").unwrap())
+        };
+        // The innermost container with a handler gets the event, and changes the widget's state.
+        for (kind, x, state) in [
+            (MouseKind::Clicked, 5.0, 1),
+            (MouseKind::Clicked, 15.0, 2),
+            (MouseKind::Clicked, 35.0, 3),
+            (MouseKind::Scrolled, 35.0, 4),
+            (MouseKind::Scrolled, 5.0, 4),
+        ] {
+            assert_eq!(mouse(kind, x), ("false false".into(), state));
+        }
+        // Moving inside the widget only changes what is hovered.
+        for (x, hovered) in [(5.0, "false false"), (15.0, "true false"), (35.0, "true true"), (500.0, "false false")] {
+            assert_eq!(mouse(MouseKind::Entered, x).0, hovered);
+        }
+        assert_eq!(
+            seen(&f.app),
+            [
+                "widget mouse_clicked w x=5",
+                "outer mouse_clicked w x=5",
+                "inner mouse_clicked w x=5",
+                "outer mouse_scrolled w x=25",
+                "mouse_entered widget=w",
+                "mouse_exited widget=w",
+            ]
+        );
+    }
+
+    #[test]
     fn hovering_animates_the_view() {
         let mut f = fixture(
             "anim",
@@ -729,7 +801,7 @@ mod tests {
             end } } }"#,
         );
         f.app.start(0.0);
-        let width = |f: &Fixture| f.app.scenes[0].hits[0].1.width;
+        let width = |f: &Fixture| f.app.scenes[0].hits[0].rect.width;
         let mouse = |kind, x| {
             let location = Point::new(x, 10.0);
             PlatformEvent::Mouse(MouseEvent { kind, location, button: MouseButton::Left, flags: 0, delta: 0.0 })
@@ -777,14 +849,14 @@ mod example_config {
         let view = |app: &App<FakePlatform>, name: &str| {
             app.runtime.world.borrow().model.item(name).unwrap().view.clone().unwrap()
         };
-        assert_eq!(view(&app, "front_app").content[0].string, "Finder");
+        assert_eq!(view(&app, "front_app").content[0].text().string, "Finder");
         let battery = view(&app, "battery").content;
-        assert_eq!(battery.iter().map(|t| t.string.as_str()).collect::<Vec<_>>(), ["AC", "87%"]);
+        assert_eq!(battery.iter().map(|t| t.text().string.as_str()).collect::<Vec<_>>(), ["AC", "87%"]);
         let space = |n: &str| view(&app, n).style.background.color;
         assert_ne!(space("space.1"), space("space.2"));
         // Hovering the clock fades its background in.
         assert!(!view(&app, "clock").style.background.is_visible());
-        let clock = app.scenes[0].hits.iter().find(|(n, _)| n == "clock").map(|h| h.1).unwrap();
+        let clock = app.scenes[0].hits.iter().find(|h| h.widget == "clock").map(|h| h.rect).unwrap();
         let enter = MouseEvent {
             kind: MouseKind::Entered,
             location: Point::new(clock.x + 1.0, clock.y + 1.0),
