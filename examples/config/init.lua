@@ -1,60 +1,95 @@
--- OxyBar example configuration.
--- Copy this folder to ~/.config/oxybar/ (or run with --config path/to/init.lua).
--- For completion and type checking there, replace .luarc.json with the one Homebrew installed:
---   cp "$(brew --prefix oxybar)/share/oxybar/luarc.json" ~/.config/oxybar/.luarc.json
--- The file is plain Lua. The bar reloads when any Lua file in this folder changes.
+-- The example bar in the proposed API. Nothing can run this yet.
 --
--- Plugins describe how a widget looks and behaves; this file decides where each one goes.
-
+-- The program has one state. Subscriptions and clicks send messages, `update` turns a message into
+-- a new state, and `view` turns the state into what is on screen. Files in `views` only hold
+-- functions; everything that can happen to the bar is listed here.
 local rb = require("oxybar")
 local theme = require("theme")
 
-local apple = require("plugins.apple")
-local spaces = require("plugins.spaces")
-local front_app = require("plugins.front_app")
-local clock = require("plugins.clock")
-local battery = require("plugins.battery")
-local hover = require("plugins.hover")
+local battery = require("views.battery")
+local button = require("views.button")
+local spaces = require("views.spaces")
+local weather = require("views.weather")
 
-rb.bar {
-  position = "top",
-  level = "floating",
+local function now()
+  return os.date("%a %d %b  %H:%M") --[[@as string]]
+end
 
-  -- `style` is the bar's own look, and `gap` the space between what is in it. As in CSS, only
-  -- `font` and `color` are inherited by the groups, widgets and texts inside.
-  style = {
-    height = 32,
-    margin = 8,
-    y_offset = 10,
-    padding = 9,
-    gap = 6,
-    font = theme.fonts.label,
-    color = theme.colors.text,
-    background = { color = theme.colors.bar, corner_radius = 10, blur_radius = 30 },
+---@class State
+---@field time string
+---@field front_app string
+---@field focus boolean
+---@field battery oxybar.BatteryEvent? Missing on machines without a battery.
+---@field weather string? Missing until it has been fetched.
+
+return rb.program {
+  ---@type State
+  state = { time = now(), front_app = "", focus = false },
+
+  subscriptions = {
+    rb.every(10, "tick"),
+    rb.every(600, "refresh_weather"),
+    rb.on("started", "refresh_weather"),
+    rb.on("system_woke", "tick"),
+    rb.on("battery_changed", "battery_changed"),
+    rb.on("front_app_changed", "front_app_changed"),
+    -- Sent by other tools: oxybar trigger focus_mode STATE=on
+    rb.on("focus_mode", "focus_changed"),
   },
 
-  -- Each region lists its widgets left to right, as they appear on screen.
-  left = {
-    hover(apple()),
-    rb.group {
+  update = {
+    tick = function(state)
+      state.time = now()
+      return state
+    end,
+    battery_changed = function(state, event)
+      state.battery = event
+      return state
+    end,
+    front_app_changed = function(state, event)
+      state.front_app = event.app
+      return state
+    end,
+    focus_changed = function(state, event)
+      state.focus = event.STATE == "on"
+      return state
+    end,
+    open = function(state, app)
+      return state, rb.exec(("open -a '%s'"):format(app))
+    end,
+    go_to_space = spaces.go_to,
+    refresh_weather = weather.refresh,
+    weather_loaded = weather.loaded,
+  },
+
+  ---@param state State
+  view = function(state, display)
+    return rb.container {
+      window = { edge = "top", level = "floating", blur_radius = 30 },
       style = {
-        height = 28,
-        padding = 2,
-        gap = 4,
-        background = { color = theme.colors.surface_dim, corner_radius = 8 },
+        width = "fill",
+        height = 32,
+        margin = { x = 8, top = 10 },
+        padding = { x = 9 },
+        font = theme.fonts.label,
+        color = theme.colors.text,
+        background = { color = theme.colors.bar, corner_radius = 10 },
       },
-      spaces { count = 5 },
-    },
-    front_app(),
-  },
-  right = {
-    battery(),
-    hover(clock()),
-  },
-}
 
--- Any event name works: other tools fire it with `oxybar trigger focus_mode STATE=on`.
--- Distributed notifications arrive as events under their own name too.
-rb.subscribe("focus_mode", function(env)
-  rb.log("focus mode is now", env.STATE)
-end)
+      rb.container {
+        style = { width = "fill", gap = 6 },
+        button { on_click = { "open", "System Settings" }, style = { font = "SF Pro:Bold:16" }, "\u{F8FF}" },
+        spaces.view { count = 5, selected = display.space },
+        rb.container { style = { margin = { left = 10 }, font = theme.fonts.bold }, state.front_app },
+      },
+      rb.container { style = { width = display.notch_width } },
+      rb.container {
+        style = { width = "fill", align_x = "right", gap = 6 },
+        state.focus and rb.text("Focus", { color = theme.colors.accent }),
+        state.weather,
+        state.battery and battery(state.battery),
+        button { on_click = { "open", "Calendar" }, state.time },
+      },
+    }
+  end,
+}

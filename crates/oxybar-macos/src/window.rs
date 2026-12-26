@@ -10,6 +10,7 @@ use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFStrin
 use objc2_quartz_core::{CALayer, CATransaction};
 use oxybar_core::geometry::Rect;
 use oxybar_core::platform::{LayerChange, WindowProps};
+use oxybar_core::tree::Id;
 
 use crate::draw::{self, Fonts};
 use crate::sys::*;
@@ -51,7 +52,7 @@ pub struct Window {
     sid: u32,
     context: Retained<AnyObject>,
     root: Retained<CALayer>,
-    layers: HashMap<String, Retained<CALayer>>,
+    layers: HashMap<Id, Retained<CALayer>>,
     props: Option<WindowProps>,
 }
 

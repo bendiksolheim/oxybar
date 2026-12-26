@@ -4,8 +4,9 @@ use std::collections::HashMap;
 
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::MainThreadMarker;
-use oxybar_core::platform::{Battery, Display, Platform, TextMetrics, WindowChange, WindowKey};
+use oxybar_core::platform::{Battery, Display, Platform, TextMetrics, WindowChange};
 use oxybar_core::style::Font;
+use oxybar_core::tree::Id;
 
 use crate::draw::{self, Fonts};
 use crate::sys::*;
@@ -15,7 +16,7 @@ pub struct MacPlatform {
     pub cid: Cid,
     mtm: MainThreadMarker,
     sticky_space: Option<u64>,
-    windows: HashMap<WindowKey, Window>,
+    windows: HashMap<Id, Window>,
     fonts: Fonts,
 }
 

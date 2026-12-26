@@ -1,4 +1,4 @@
-//! Style properties for the bar, groups, widgets, texts, backgrounds and popups.
+//! Style properties. Containers and texts have the same ones, and a window has a few of its own.
 
 use crate::anim::Curve;
 use crate::value::{Color, Leaf, Lerp, Prop, PropError, Value, invalid, join};
@@ -64,32 +64,31 @@ impl Lerp for Font {
     }
 }
 
-/// Space on the left and right. Set with one number for both, or with `left` and `right`.
+/// Space on each side. Set with one number for all, with `x` and `y`, or with one side at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Edges {
     pub left: f64,
     pub right: f64,
+    pub top: f64,
+    pub bottom: f64,
 }
-lerp!(Edges { left, right });
-
-impl Edges {
-    pub fn total(self) -> f64 {
-        self.left + self.right
-    }
-}
+lerp!(Edges { left, right, top, bottom });
 
 impl Prop for Edges {
     fn set_path(&mut self, path: &[&str], full: &[&str], value: &Value) -> Result<(), PropError> {
-        match path.split_first() {
-            None => {
-                let both = f64::from_value(full, value)?;
-                *self = Edges { left: both, right: both };
-                Ok(())
-            }
-            Some((&"left", rest)) => self.left.set_path(rest, full, value),
-            Some((&"right", rest)) => self.right.set_path(rest, full, value),
-            _ => Err(PropError::UnknownProperty(join(full))),
-        }
+        let sides: &mut [&mut f64] = match path {
+            [] => &mut [&mut self.left, &mut self.right, &mut self.top, &mut self.bottom],
+            ["x"] => &mut [&mut self.left, &mut self.right],
+            ["y"] => &mut [&mut self.top, &mut self.bottom],
+            ["left"] => &mut [&mut self.left],
+            ["right"] => &mut [&mut self.right],
+            ["top"] => &mut [&mut self.top],
+            ["bottom"] => &mut [&mut self.bottom],
+            _ => return Err(PropError::UnknownProperty(join(full))),
+        };
+        let space = f64::from_value(full, value)?;
+        sides.iter_mut().for_each(|side| **side = space);
+        Ok(())
     }
 }
 
@@ -111,7 +110,7 @@ impl Background {
     }
 }
 
-/// How a widget moves from its previous view to a new one. No duration means immediately.
+/// How something moves from its previous style to a new one. No duration means immediately.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transition {
     pub duration: f64,
@@ -125,201 +124,185 @@ impl Default for Transition {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct TextStyle {
-    pub font: Font,
-    pub color: Color,
-    /// Inside the text's background.
-    pub padding: Edges,
-    pub y_offset: f64,
-    /// Fixed width of the text itself; `None` means measured.
-    pub width: Option<f64>,
-    /// Height of the background; `None` means as high as the widget.
-    pub height: Option<f64>,
-    pub align: Align,
-    pub background: Background,
-}
-props!(TextStyle { font, color, padding, y_offset, width, height, align, background });
-lerp!(TextStyle { font, color, padding, y_offset, width, height, align, background });
-
-impl TextStyle {
-    /// The default style with an inherited font and colour.
-    pub fn inherit(font: &Font, color: Color) -> TextStyle {
-        TextStyle {
-            font: font.clone(),
-            color,
-            padding: Edges::default(),
-            y_offset: 0.0,
-            width: None,
-            height: None,
-            align: Align::Left,
-            background: Background::default(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Align {
+/// A width or height.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Length {
+    /// As large as the content.
     #[default]
-    Left,
-    Center,
-    Right,
-}
-snap!(Align, Transition);
-string_enum!(Align { Left = "left", Center = "center", Right = "right" });
-
-impl Align {
-    /// Offset of content of width `content` inside a box of width `outer`.
-    pub fn offset(self, outer: f64, content: f64) -> f64 {
-        match self {
-            Align::Left => 0.0,
-            Align::Center => ((outer - content) / 2.0).max(0.0),
-            Align::Right => (outer - content).max(0.0),
-        }
-    }
+    Fit,
+    Points(f64),
+    /// Of what is around it, from 0 to 1.
+    Percent(f64),
+    /// An equal share of the room that is left.
+    Fill,
 }
 
-/// Where an item sits. Not a property: `oxybar.bar` decides it from the item's place in the tree.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum Position {
-    Left,
-    #[default]
-    Right,
-    Center,
-    /// Left of the notch, growing leftward (`notch_left` in Lua).
-    CenterLeft,
-    /// Right of the notch, growing rightward (`notch_right` in Lua).
-    CenterRight,
-    /// A child of another item's popup.
-    Popup(String),
+fn percent(s: &str) -> Option<f64> {
+    s.strip_suffix('%')?.trim().parse().ok().filter(|p: &f64| p.is_finite()).map(|p| p / 100.0)
 }
 
-/// Which displays something is shown on. A display number is a 1-based arrangement index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DisplaySel {
-    #[default]
-    All,
-    Main,
-    Active,
-    Index(usize),
-}
-
-impl DisplaySel {
-    pub fn matches(&self, arrangement: usize, is_main: bool, is_active: bool) -> bool {
-        match self {
-            DisplaySel::All => true,
-            DisplaySel::Main => is_main,
-            DisplaySel::Active => is_active,
-            DisplaySel::Index(n) => *n == arrangement,
-        }
-    }
-}
-
-impl Leaf for DisplaySel {
+impl Leaf for Length {
     fn from_value(path: &[&str], value: &Value) -> Result<Self, PropError> {
-        match value {
-            Value::Number(n) if *n >= 1.0 && n.fract() == 0.0 => Ok(DisplaySel::Index(*n as usize)),
-            Value::Str(s) if s == "all" => Ok(DisplaySel::All),
-            Value::Str(s) if s == "main" => Ok(DisplaySel::Main),
-            Value::Str(s) if s == "active" => Ok(DisplaySel::Active),
-            _ => Err(invalid(path, "all|main|active|<display number>", value)),
+        let length = match value {
+            Value::Number(n) => Some(Length::Points(*n)),
+            Value::Str(s) if s == "fill" => Some(Length::Fill),
+            Value::Str(s) => percent(s).map(Length::Percent),
+            _ => None,
+        };
+        length.ok_or_else(|| invalid(path, "a number, \"50%\" or \"fill\"", value))
+    }
+}
+
+/// Only sizes in points are known here, so other changes are immediate.
+impl Lerp for Length {
+    fn lerp(&self, to: &Length, t: f64) -> Length {
+        match (self, to) {
+            (Length::Points(a), Length::Points(b)) => Length::Points(a.lerp(b, t)),
+            _ => *to,
         }
     }
 }
 
-/// Popups are not in the Lua API yet, so nothing sets these outside the core.
+/// The smallest or largest a size can be. `Fit` is no limit, and `Fill` is not one.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Limit(pub Length);
+
+impl Lerp for Limit {
+    fn lerp(&self, to: &Limit, t: f64) -> Limit {
+        Limit(self.0.lerp(&to.0, t))
+    }
+}
+
+impl Leaf for Limit {
+    fn from_value(path: &[&str], value: &Value) -> Result<Self, PropError> {
+        let limit = Length::from_value(path, value).ok().filter(|l| *l != Length::Fill);
+        limit.map(Limit).ok_or_else(|| invalid(path, "a number or \"50%\"", value))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AlignX {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+string_enum!(AlignX { Left = "left", Center = "center", Right = "right" });
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AlignY {
+    Top,
+    #[default]
+    Center,
+    Bottom,
+}
+string_enum!(AlignY { Top = "top", Center = "center", Bottom = "bottom" });
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Direction {
+    #[default]
+    Row,
+    Column,
+}
+string_enum!(Direction { Row = "row", Column = "column" });
+snap!(AlignX, AlignY, Direction, Transition);
+
+/// The style of a container or text.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PopupStyle {
-    pub open: bool,
-    pub horizontal: bool,
-    pub align: Align,
-    pub y_offset: f64,
-    /// Height of each row; `0` uses the bar height.
-    pub height: f64,
-    pub blur_radius: f64,
-    pub topmost: bool,
-    pub background: Background,
-}
-
-impl Default for PopupStyle {
-    fn default() -> Self {
-        PopupStyle {
-            open: false,
-            horizontal: false,
-            align: Align::Left,
-            y_offset: 0.0,
-            height: 0.0,
-            blur_radius: 0.0,
-            topmost: true,
-            background: Background::default(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct WidgetStyle {
-    /// Fixed width, padding included; `None` means computed from content.
-    pub width: Option<f64>,
-    /// `None` means as high as the group or bar around it.
-    pub height: Option<f64>,
-    /// Where the content sits inside a fixed width.
-    pub align: Align,
-    /// Space between pieces of content.
+pub struct Style {
+    /// Sizes include the padding.
+    pub width: Length,
+    pub height: Length,
+    pub min_width: Limit,
+    pub max_width: Limit,
+    /// Where the content sits, whichever direction it is laid out in.
+    pub align_x: AlignX,
+    pub align_y: AlignY,
+    pub direction: Direction,
+    /// Space between the children.
     pub gap: f64,
     /// Inside the background.
     pub padding: Edges,
     /// Outside the background.
     pub margin: Edges,
-    pub y_offset: f64,
-    /// Inherited by the content, like `color`.
+    /// Inherited, like `color`.
     pub font: Font,
     pub color: Color,
     pub background: Background,
+    /// Also moves everything inside that has no transition of its own.
     pub transition: Transition,
 }
+props!(Style {
+    width,
+    height,
+    min_width,
+    max_width,
+    align_x,
+    align_y,
+    direction,
+    gap,
+    padding,
+    margin,
+    font,
+    color,
+    background,
+    transition
+});
+lerp!(Style {
+    width,
+    height,
+    min_width,
+    max_width,
+    align_x,
+    align_y,
+    direction,
+    gap,
+    padding,
+    margin,
+    font,
+    color,
+    background,
+    transition
+});
 
-impl WidgetStyle {
-    /// The default style with an inherited font and colour.
-    pub fn inherit(font: &Font, color: Color) -> WidgetStyle {
-        WidgetStyle { font: font.clone(), color, ..WidgetStyle::default() }
+impl Default for Style {
+    fn default() -> Self {
+        Style {
+            width: Length::Fit,
+            height: Length::Fit,
+            min_width: Limit::default(),
+            max_width: Limit::default(),
+            align_x: AlignX::default(),
+            align_y: AlignY::default(),
+            direction: Direction::default(),
+            gap: 0.0,
+            padding: Edges::default(),
+            margin: Edges::default(),
+            font: Font::default(),
+            color: Color::WHITE,
+            background: Background::default(),
+            transition: Transition::default(),
+        }
     }
 }
-props!(WidgetStyle { width, height, align, gap, padding, margin, y_offset, font, color, background, transition });
-lerp!(WidgetStyle { width, height, align, gap, padding, margin, y_offset, font, color, background, transition });
 
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct GroupStyle {
-    /// `None` means as high as the group or bar around it.
-    pub height: Option<f64>,
-    /// Inside the background.
-    pub padding: Edges,
-    /// Outside the background.
-    pub margin: Edges,
-    /// Space between the widgets and groups inside, on top of their margins.
-    pub gap: f64,
-    /// Moves everything inside too.
-    pub y_offset: f64,
-    /// Inherited by the widgets inside, like `color`.
-    pub font: Font,
-    pub color: Color,
-    pub background: Background,
-}
-
-impl GroupStyle {
-    /// The default style with an inherited font and colour.
-    pub fn inherit(font: &Font, color: Color) -> GroupStyle {
-        GroupStyle { font: font.clone(), color, ..GroupStyle::default() }
+impl Style {
+    /// What something inside a box with this style starts from.
+    pub fn inherited(&self) -> Style {
+        Style { font: self.font.clone(), color: self.color, transition: self.transition.clone(), ..Style::default() }
     }
 }
-props!(GroupStyle { height, padding, margin, gap, y_offset, font, color, background });
 
+/// The side of the screen a window is at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BarPosition {
+pub enum Edge {
     #[default]
     Top,
     Bottom,
+    Left,
+    Right,
 }
-string_enum!(BarPosition { Top = "top", Bottom = "bottom" });
+string_enum!(Edge { Top = "top", Bottom = "bottom", Left = "left", Right = "right" });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Level {
@@ -344,84 +327,27 @@ impl Level {
     }
 }
 
-/// The bar's own background, which always fills the bar.
+/// The settings of a container that is a window of its own.
 #[derive(Debug, Clone, PartialEq)]
-pub struct BarBackground {
-    pub color: Color,
-    pub border_color: Color,
-    pub border_width: f64,
-    pub corner_radius: f64,
-    /// Blurs what is behind the bar.
-    pub blur_radius: f64,
-}
-props!(BarBackground { color, border_color, border_width, corner_radius, blur_radius });
-
-impl Default for BarBackground {
-    fn default() -> Self {
-        BarBackground {
-            color: Color(0x44000000),
-            border_color: Color::TRANSPARENT,
-            border_width: 0.0,
-            corner_radius: 0.0,
-            blur_radius: 0.0,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct BarStyle {
-    pub height: f64,
-    pub padding: Edges,
-    /// Between the bar and the sides of the screen.
-    pub margin: Edges,
-    /// Space between the widgets and groups in a region, on top of their margins.
-    pub gap: f64,
-    pub y_offset: f64,
-    /// Inherited by groups and widgets, like `color`.
-    pub font: Font,
-    pub color: Color,
-    pub background: BarBackground,
-}
-props!(BarStyle { height, padding, margin, gap, y_offset, font, color, background });
-
-impl Default for BarStyle {
-    fn default() -> Self {
-        BarStyle {
-            height: 25.0,
-            padding: Edges::default(),
-            margin: Edges::default(),
-            gap: 0.0,
-            y_offset: 0.0,
-            font: Font::default(),
-            color: Color::WHITE,
-            background: BarBackground::default(),
-        }
-    }
-}
-
-/// The bar's settings, with everything visual in `style`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Bar {
-    pub position: BarPosition,
-    pub notch_width: f64,
+pub struct Window {
+    pub edge: Edge,
     pub level: Level,
+    /// Stay on screen when switching spaces.
     pub sticky: bool,
+    /// Blurs what is behind the window.
+    pub blur_radius: f64,
     pub show_in_fullscreen: bool,
-    pub display: DisplaySel,
-    pub style: BarStyle,
 }
-props!(Bar { position, notch_width, level, sticky, show_in_fullscreen, display, style });
+props!(Window { edge, level, sticky, blur_radius, show_in_fullscreen });
 
-impl Default for Bar {
+impl Default for Window {
     fn default() -> Self {
-        Bar {
-            position: BarPosition::Top,
-            notch_width: 200.0,
-            level: Level::Below,
+        Window {
+            edge: Edge::default(),
+            level: Level::default(),
             sticky: true,
+            blur_radius: 0.0,
             show_in_fullscreen: false,
-            display: DisplaySel::All,
-            style: BarStyle::default(),
         }
     }
 }
@@ -445,7 +371,7 @@ mod tests {
 
     #[test]
     fn font_props() {
-        let mut s = GroupStyle::default();
+        let mut s = Style::default();
         s.set("font", &Value::from("Menlo:Regular:11")).unwrap();
         assert_eq!(s.font, Font { family: "Menlo".into(), style: "Regular".into(), size: 11.0 });
         s.set("font.family", &Value::from("Monaco")).unwrap();
@@ -459,14 +385,37 @@ mod tests {
 
     #[test]
     fn edges() {
-        let mut s = WidgetStyle::default();
+        let mut s = Style::default();
         s.set("padding", &Value::from(4.0)).unwrap();
-        assert_eq!(s.padding, Edges { left: 4.0, right: 4.0 });
-        s.set("padding.left", &Value::from(1.0)).unwrap();
-        s.set("padding.right", &Value::from(2.0)).unwrap();
-        assert_eq!(s.padding.total(), 3.0);
+        assert_eq!(s.padding, Edges { left: 4.0, right: 4.0, top: 4.0, bottom: 4.0 });
+        for (i, side) in ["x", "y", "left", "right", "top", "bottom"].iter().enumerate() {
+            s.set(&format!("padding.{side}"), &Value::from(i as f64)).unwrap();
+        }
+        assert_eq!(s.padding, Edges { left: 2.0, right: 3.0, top: 4.0, bottom: 5.0 });
+        s.set("padding.x", &Value::from(9.0)).unwrap();
+        assert_eq!(s.padding, Edges { left: 9.0, right: 9.0, top: 4.0, bottom: 5.0 });
         assert!(s.set("padding", &Value::from("x")).is_err());
-        assert_eq!(s.set("padding.top", &Value::from(1.0)), Err(PropError::UnknownProperty("padding.top".into())));
+        assert_eq!(s.set("padding.z", &Value::from(1.0)), Err(PropError::UnknownProperty("padding.z".into())));
+    }
+
+    #[test]
+    fn lengths() {
+        let mut s = Style::default();
+        for (value, expected) in [
+            (Value::from(5.0), Length::Points(5.0)),
+            (Value::from("50%"), Length::Percent(0.5)),
+            (Value::from("fill"), Length::Fill),
+        ] {
+            s.set("width", &value).unwrap();
+            assert_eq!(s.width, expected);
+        }
+        for bad in [Value::from("x"), Value::from("x%"), Value::from("inf%"), Value::from(true)] {
+            assert!(s.set("width", &bad).is_err());
+        }
+        s.set("max_width", &Value::from("25%")).unwrap();
+        assert_eq!(s.max_width, Limit(Length::Percent(0.25)));
+        let error = s.set("max_width", &Value::from("fill")).unwrap_err().to_string();
+        assert_eq!(error, "invalid value for 'max_width': expected a number or \"50%\", got string");
     }
 
     #[test]
@@ -482,67 +431,32 @@ mod tests {
 
     #[test]
     fn styles_interpolate() {
-        let from = WidgetStyle::default();
-        let to = WidgetStyle {
-            align: Align::Right,
+        let from = Style { width: Length::Points(10.0), ..Style::default() };
+        let to = Style {
+            width: Length::Points(20.0),
+            height: Length::Points(20.0),
+            align_x: AlignX::Right,
             gap: 10.0,
-            margin: Edges { left: 2.0, right: 4.0 },
             font: Font { family: "Menlo".into(), style: "Bold".into(), size: 24.0 },
-            height: Some(20.0),
             background: Background { corner_radius: 20.0, ..Background::default() },
             transition: Transition { duration: 1.0, curve: Curve::Linear },
             ..from.clone()
         };
         let mid = from.lerp(&to, 0.5);
-        assert_eq!((mid.gap, mid.margin.right, mid.background.corner_radius), (5.0, 2.0, 10.0));
+        assert_eq!((mid.gap, mid.width, mid.background.corner_radius), (5.0, Length::Points(15.0), 10.0));
         assert_eq!(mid.font, Font { size: 19.0, ..to.font.clone() });
-        assert_eq!((mid.align, mid.height, &mid.transition), (Align::Right, Some(20.0), &to.transition));
+        assert_eq!((mid.align_x, mid.height, &mid.transition), (AlignX::Right, to.height, &to.transition));
     }
 
     #[test]
-    fn align_offsets() {
-        assert_eq!(Align::Left.offset(100.0, 40.0), 0.0);
-        assert_eq!(Align::Center.offset(100.0, 40.0), 30.0);
-        assert_eq!(Align::Right.offset(100.0, 40.0), 60.0);
-        assert_eq!(Align::Right.offset(10.0, 40.0), 0.0);
-        assert_eq!(Align::Center.offset(10.0, 40.0), 0.0);
-    }
-
-    #[test]
-    fn display_selection() {
-        let mut b = Bar::default();
-        for (input, expected) in [
-            (Value::from("all"), DisplaySel::All),
-            (Value::from("main"), DisplaySel::Main),
-            (Value::from("active"), DisplaySel::Active),
-            (Value::from(2.0), DisplaySel::Index(2)),
-        ] {
-            b.set("display", &input).unwrap();
-            assert_eq!(b.display, expected);
-        }
-        for bad in [Value::from("1,2"), Value::from("x"), Value::from(0.0), Value::from(1.5), Value::Nil] {
-            assert!(b.set("display", &bad).is_err());
-        }
-        assert!(DisplaySel::All.matches(2, false, false));
-        assert!(DisplaySel::Main.matches(2, true, false));
-        assert!(!DisplaySel::Main.matches(1, false, true));
-        assert!(DisplaySel::Active.matches(1, false, true));
-        assert!(DisplaySel::Index(2).matches(2, false, false));
-        assert!(!DisplaySel::Index(2).matches(1, true, true));
-    }
-
-    #[test]
-    fn bar_props() {
-        let mut b = Bar::default();
-        assert_eq!(b.level.window_level(), -20);
-        b.set("level", &Value::from("above")).unwrap();
-        assert_eq!(b.level.window_level(), 25);
-        b.set("level", &Value::from("floating")).unwrap();
-        assert_eq!(b.level.window_level(), 3);
-        b.set("position", &Value::from("bottom")).unwrap();
-        assert_eq!(b.position, BarPosition::Bottom);
-        b.set("style.background.color", &Value::from(f64::from(0xff000000u32))).unwrap();
-        assert_eq!(b.style.background.color, Color(0xff000000));
-        assert!(b.set("style.background.height", &Value::from(1.0)).is_err());
+    fn window_settings() {
+        let mut w = Window::default();
+        assert_eq!(w.level.window_level(), -20);
+        w.set("level", &Value::from("above")).unwrap();
+        assert_eq!(w.level.window_level(), 25);
+        w.set("level", &Value::from("floating")).unwrap();
+        assert_eq!(w.level.window_level(), 3);
+        w.set("edge", &Value::from("left")).unwrap();
+        assert_eq!(w.edge, Edge::Left);
     }
 }

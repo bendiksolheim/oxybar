@@ -2,32 +2,32 @@
 
 use crate::event::Waker;
 use crate::geometry::Rect;
-use crate::model::Item;
 use crate::platform::{Battery, Display, Platform, TextMetrics, WindowChange};
-use crate::style::{Font, Position, TextStyle, WidgetStyle};
-use crate::value::Color;
-use crate::view::{Container, Content, Id, Text, View};
+use crate::style::{Font, Style};
+use crate::tree::{Content, Handlers, Id, Node, Step};
 
-fn texts(strings: &[&str]) -> Vec<Content> {
-    let style = TextStyle::inherit(&Font::default(), Color::WHITE);
-    strings.iter().map(|s| Content::Text(Text { string: (*s).into(), style: style.clone() })).collect()
+fn node(style: Style, content: Content) -> Node {
+    let id = Id::root(1, Step::Position(vec![1]));
+    Node { id, style, on: Handlers::default(), tracked: false, content }
 }
 
-/// An item showing plain texts.
-pub fn item(name: &str, position: Position, strings: &[&str]) -> Item {
-    let view = View { content: texts(strings), ..View::default() };
-    Item { name: name.into(), position, view: Some(view), ..Item::default() }
+pub fn text(string: &str, style: Style) -> Node {
+    node(style, Content::Text(string.into()))
 }
 
-/// A container with plain texts and no key.
-pub fn container(style: WidgetStyle, strings: &[&str]) -> Container {
-    Container { id: Id::default(), view: View { style, content: texts(strings) } }
+/// Moves something into a container: it was at position 1 on the display.
+fn nest(node: &mut Node, position: usize) {
+    node.id.steps[0] = Step::Position(vec![position]);
+    node.id.steps.insert(0, Step::Position(vec![1]));
+    if let Content::Children(children) = &mut node.content {
+        children.iter_mut().for_each(|c| nest(c, position));
+    }
 }
 
-/// The style of a piece of content that is a text.
-pub fn text_style(content: &mut Content) -> &mut TextStyle {
-    let Content::Text(text) = content else { panic!("expected a text") };
-    &mut text.style
+/// Everything in it gets an id that fits its place.
+pub fn container(style: Style, mut children: Vec<Node>) -> Node {
+    children.iter_mut().enumerate().for_each(|(i, c)| nest(c, i + 1));
+    node(style, Content::Children(children))
 }
 
 /// Every character is 10px wide; ascent 10, descent 4.
@@ -41,7 +41,7 @@ pub fn display(id: u32, arrangement: usize, x: f64) -> Display {
         arrangement,
         frame: Rect::new(x, 0.0, 1000.0, 800.0),
         scale: 2.0,
-        notch_height: 0.0,
+        notch_width: 0.0,
         menu_bar_height: 24.0,
         menu_bar_visible: false,
         is_main: arrangement == 1,

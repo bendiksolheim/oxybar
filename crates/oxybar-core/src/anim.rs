@@ -1,14 +1,16 @@
-//! Transitions: moving a widget from what it shows now to its new view along an easing curve.
+//! Transitions: moving a container or text from the style it has on screen to a new one along an
+//! easing curve.
 //!
-//! A new view during a transition starts from what is on screen at that moment, so an
+//! A new style during a transition starts from what is on screen at that moment, so an
 //! interrupted transition changes direction smoothly.
 
 use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_2;
 
 use crate::string_enum;
+use crate::style::Style;
+use crate::tree::{Content, Id, Node};
 use crate::value::Lerp;
-use crate::view::View;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Curve {
@@ -38,55 +40,67 @@ impl Curve {
     }
 }
 
+/// The way from one style to another, which may be over already.
 #[derive(Debug)]
-struct Tween {
-    from: View,
-    to: View,
+struct Motion {
+    from: Style,
+    to: Style,
     start: f64,
 }
 
-/// The running transitions, by widget name.
+impl Motion {
+    fn progress(&self, now: f64) -> f64 {
+        let duration = self.to.transition.duration;
+        if duration > 0.0 { (now - self.start) / duration } else { 1.0 }
+    }
+
+    /// Ends on exactly the new style.
+    fn at(&self, now: f64) -> Style {
+        let progress = self.progress(now);
+        if progress >= 1.0 {
+            return self.to.clone();
+        }
+        self.from.lerp(&self.to, self.to.transition.curve.ease(progress))
+    }
+
+    /// Whether there is more to come. Not if only things that cannot be interpolated changed.
+    fn is_active(&self, now: f64) -> bool {
+        self.progress(now) < 1.0 && self.from.lerp(&self.to, 0.0) != self.to
+    }
+}
+
+/// The last style of everything on screen, and how it is getting there.
 #[derive(Debug, Default)]
 pub struct Animator {
-    tweens: BTreeMap<String, Tween>,
+    motions: BTreeMap<Id, Motion>,
+    active: bool,
 }
 
 impl Animator {
     pub fn is_active(&self) -> bool {
-        !self.tweens.is_empty()
+        self.active
     }
 
-    /// Moves a widget showing `shown` towards `next`. Returns what to show right away.
-    pub fn show(&mut self, name: &str, shown: Option<&View>, next: Option<View>, now: f64) -> Option<View> {
-        if self.tweens.get(name).is_some_and(|t| Some(&t.to) == next.as_ref()) {
-            return shown.cloned();
-        }
-        self.tweens.remove(name);
-        if let (Some(from), Some(to)) = (shown, &next)
-            && to.style.transition.duration > 0.0
-        {
-            let first = from.lerp(to, 0.0);
-            // Equal when only things that cannot be interpolated differ.
-            if first != *to {
-                self.tweens.insert(name.to_owned(), Tween { from: from.clone(), to: to.clone(), start: now });
-                return Some(first);
-            }
-        }
-        next
+    /// Replaces the styles in `roots`, which are where everything should end up, with those to
+    /// show at time `now`. What was not there before starts in its new style.
+    pub fn apply<'a>(&mut self, roots: impl Iterator<Item = &'a mut Node>, now: f64) {
+        let mut old = std::mem::take(&mut self.motions);
+        self.active = false;
+        roots.for_each(|root| self.visit(root, &mut old, now));
     }
 
-    /// The views to show at time `now`. Finished transitions end on exactly their new view.
-    pub fn step(&mut self, now: f64) -> Vec<(String, View)> {
-        let mut out = Vec::new();
-        self.tweens.retain(|name, t| {
-            let transition = &t.to.style.transition;
-            let progress = (now - t.start) / transition.duration;
-            let done = progress >= 1.0;
-            let view = if done { t.to.clone() } else { t.from.lerp(&t.to, transition.curve.ease(progress)) };
-            out.push((name.clone(), view));
-            !done
-        });
-        out
+    fn visit(&mut self, node: &mut Node, old: &mut BTreeMap<Id, Motion>, now: f64) {
+        let motion = match old.remove(&node.id) {
+            Some(motion) if motion.to == node.style => motion,
+            Some(motion) => Motion { from: motion.at(now), to: node.style.clone(), start: now },
+            None => Motion { from: node.style.clone(), to: node.style.clone(), start: now },
+        };
+        node.style = motion.at(now);
+        self.active |= motion.is_active(now);
+        self.motions.insert(node.id.clone(), motion);
+        if let Content::Children(children) = &mut node.content {
+            children.iter_mut().for_each(|child| self.visit(child, old, now));
+        }
     }
 }
 
@@ -94,6 +108,7 @@ impl Animator {
 mod tests {
     use super::*;
     use crate::style::Transition;
+    use crate::testutil::{container, text};
     use crate::value::{Leaf, Value};
 
     #[test]
@@ -109,53 +124,56 @@ mod tests {
         assert_eq!(Curve::from_value(&[], &Value::from("tanh")), Ok(Curve::Tanh));
     }
 
-    /// A view with the given gap, reached in `duration` seconds.
-    fn view(gap: f64, duration: f64) -> View {
-        let mut v = View::default();
-        v.style.gap = gap;
-        v.style.transition = Transition { duration, curve: Curve::Linear };
-        v
+    fn style(gap: f64, duration: f64) -> Style {
+        Style { gap, transition: Transition { duration, curve: Curve::Linear }, ..Style::default() }
     }
 
-    fn gaps(a: &mut Animator, now: f64) -> Vec<f64> {
-        a.step(now).into_iter().map(|(_, v)| v.style.gap).collect()
+    /// The gap on screen at `now` of a container that should get to `gap`.
+    fn show(a: &mut Animator, gap: f64, duration: f64, now: f64) -> f64 {
+        let mut node = container(style(gap, duration), vec![]);
+        a.apply(std::iter::once(&mut node), now);
+        node.style.gap
     }
 
     #[test]
     fn moves_and_finishes() {
         let mut a = Animator::default();
-        assert_eq!(a.show("a", Some(&view(0.0, 0.0)), Some(view(100.0, 1.0)), 10.0), Some(view(0.0, 1.0)));
+        assert_eq!(show(&mut a, 0.0, 1.0, 0.0), 0.0);
+        assert!(!a.is_active());
+        assert_eq!(show(&mut a, 100.0, 1.0, 10.0), 0.0);
         assert!(a.is_active());
-        assert_eq!(gaps(&mut a, 10.5), [50.0]);
-        assert_eq!(a.step(11.5), [("a".to_owned(), view(100.0, 1.0))]);
+        assert_eq!(show(&mut a, 100.0, 1.0, 10.5), 50.0);
+        assert_eq!(show(&mut a, 100.0, 1.0, 11.5), 100.0);
+        assert!(!a.is_active());
+        // Without a duration it changes immediately.
+        assert_eq!(show(&mut a, 7.0, 0.0, 12.0), 7.0);
+        assert!(!a.is_active());
+        // Only the transition changed, so there is nothing to wait for.
+        show(&mut a, 7.0, 3.0, 13.0);
         assert!(!a.is_active());
     }
 
     #[test]
     fn redirects_from_what_is_shown() {
         let mut a = Animator::default();
-        a.show("a", Some(&view(0.0, 0.0)), Some(view(100.0, 1.0)), 0.0);
-        let half = a.step(0.5).remove(0).1;
-        // Rendering the same view again leaves the transition alone.
-        assert_eq!(a.show("a", Some(&half), Some(view(100.0, 1.0)), 0.5), Some(half.clone()));
-        assert_eq!(gaps(&mut a, 0.75), [75.0]);
-        // Going back starts from the middle.
-        assert_eq!(a.show("a", Some(&half), Some(view(0.0, 1.0)), 1.0), Some(half));
-        assert_eq!(gaps(&mut a, 1.5), [25.0]);
+        show(&mut a, 0.0, 1.0, 0.0);
+        show(&mut a, 100.0, 1.0, 0.0);
+        assert_eq!(show(&mut a, 0.0, 1.0, 0.5), 50.0);
+        assert_eq!(show(&mut a, 0.0, 1.0, 1.0), 25.0);
     }
 
     #[test]
-    fn immediate_changes() {
+    fn children_move_and_are_forgotten() {
         let mut a = Animator::default();
-        // The first view, hiding, no duration, and nothing to interpolate.
-        assert_eq!(a.show("a", None, Some(view(1.0, 1.0)), 0.0), Some(view(1.0, 1.0)));
-        assert_eq!(a.show("a", Some(&view(1.0, 1.0)), None, 0.0), None);
-        assert_eq!(a.show("a", Some(&view(1.0, 1.0)), Some(view(2.0, 0.0)), 0.0), Some(view(2.0, 0.0)));
-        assert_eq!(a.show("a", Some(&view(1.0, 0.0)), Some(view(1.0, 1.0)), 0.0), Some(view(1.0, 1.0)));
-        assert!(!a.is_active());
-        // Hiding stops a running transition.
-        a.show("a", Some(&view(0.0, 0.0)), Some(view(100.0, 1.0)), 0.0);
-        assert_eq!(a.show("a", Some(&view(0.0, 1.0)), None, 0.5), None);
-        assert!(!a.is_active());
+        let mut show = |gaps: &[f64], now: f64| {
+            let children = gaps.iter().map(|g| text("x", style(*g, 1.0))).collect();
+            let mut root = container(Style::default(), children);
+            a.apply(std::iter::once(&mut root), now);
+            root.children().iter().map(|c| c.style.gap).collect::<Vec<_>>()
+        };
+        assert_eq!(show(&[0.0, 0.0], 0.0), [0.0, 0.0]);
+        assert_eq!(show(&[10.0], 0.0), [0.0]);
+        // The second one is new again, so it doesn't move.
+        assert_eq!(show(&[10.0, 10.0], 0.5), [5.0, 10.0]);
     }
 }
