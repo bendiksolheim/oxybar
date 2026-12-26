@@ -1,4 +1,4 @@
--- A vertical bar in the proposed API: AeroSpace workspaces, the battery and a stacked clock.
+-- A vertical bar: AeroSpace workspaces, the battery and a stacked clock.
 -- Shows a list that changes length, and hover that changes content.
 --
 -- AeroSpace tells the bar about changes, in aerospace.toml:

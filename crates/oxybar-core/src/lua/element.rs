@@ -2,12 +2,13 @@
 
 use mlua::{Table, UserData};
 
-use super::{MAX_DEPTH, from_lua, optional_message, runtime};
+use super::{MAX_DEPTH, from_lua, optional_message, runtime, userdata};
 use crate::style::{Style, Window};
 use crate::tree::{Handlers, Props, Spec, SpecContent, Step};
 use crate::value::{Prop, PropError, Value, format_number};
 
 /// What `oxybar.container` and `oxybar.text` return.
+#[derive(Clone)]
 pub struct Element(Spec);
 
 impl UserData for Element {}
@@ -151,7 +152,7 @@ fn collect(t: &Table, at: &[usize], out: &mut Vec<(Step, Spec)>) -> mlua::Result
             }
             continue;
         }
-        let spec = value.as_userdata().and_then(|e| e.borrow::<Element>().ok().map(|e| e.0.clone()));
+        let spec = userdata::<Element>(&value).map(|e| e.0);
         let spec = spec.ok_or_else(|| {
             runtime(format!("expected a container, a text or a list of them, got {}", value.type_name()))
         })?;
@@ -208,7 +209,7 @@ pub fn roots(v: &mlua::Value) -> mlua::Result<Vec<(Step, Spec)>> {
         v if is_nothing(v) => {}
         mlua::Value::Table(t) => collect(t, &[], &mut roots)?,
         v => {
-            let element = v.as_userdata().and_then(|e| e.borrow::<Element>().ok().map(|e| e.0.clone()));
+            let element = userdata::<Element>(v).map(|e| e.0);
             let error = || runtime(format!("'view' must return containers, got {}", v.type_name()));
             let spec = element.ok_or_else(error)?;
             // As the first in a list, so returning a list later changes nothing.
