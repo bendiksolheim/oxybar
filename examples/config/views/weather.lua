@@ -5,7 +5,7 @@ local M = {}
 
 -- Handles `refresh_weather`.
 function M.refresh(state)
-  return state, rb.exec("curl -sf 'https://wttr.in/?format=%t'", "weather_loaded")
+  return state, rb.exec({ "curl", "-sf", "https://wttr.in/?format=%t" }, "weather_loaded")
 end
 
 -- Handles `weather_loaded`.

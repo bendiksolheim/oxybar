@@ -40,7 +40,7 @@ end
 -- Handles `go_to_space`.
 function M.go_to(state, index)
   local script = 'tell application "System Events" to key code %d using control down'
-  return state, rb.exec(("osascript -e '%s'"):format(script:format(key_codes[index])))
+  return state, rb.exec({ "osascript", "-e", script:format(key_codes[index]) })
 end
 
 return M

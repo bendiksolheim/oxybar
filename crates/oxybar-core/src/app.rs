@@ -198,13 +198,15 @@ impl<P: Platform> App<P> {
             }
             Event::ProcessDone { id, status, stdout } => {
                 match self.waiting.remove(&id).map(|r| (r.command.cmd, r.command.message, r.superseded)) {
-                    Some((cmd, Some(_), true)) => tracing::debug!(cmd, "result dropped for a newer one"),
+                    Some((cmd, Some(_), true)) => tracing::debug!(%cmd, "result dropped for a newer one"),
                     Some((_, Some(message), false)) => {
                         let result = table([("output", Value::Str(stdout)), ("status", f64::from(status).into())]);
                         self.send(&message, &result);
                     }
                     // Nobody else will tell that it failed.
-                    Some((cmd, None, _)) if status != 0 => tracing::warn!(status, cmd, "command failed"),
+                    Some((cmd, None, _)) if status != 0 => {
+                        tracing::warn!(status, cmd = cmd.to_string(), "command failed")
+                    }
                     // It went well, or it was started before a reload.
                     _ => {}
                 }
@@ -237,7 +239,7 @@ impl<P: Platform> App<P> {
         for command in commands {
             let is_same = |(id, r): (&u64, &Running)| *id < earlier && r.timed && r.command == command;
             if timed && self.waiting.iter().any(is_same) {
-                tracing::debug!(cmd = command.cmd, "still running since an earlier tick");
+                tracing::debug!(cmd = %command.cmd, "still running since an earlier tick");
                 continue;
             }
             for running in self.waiting.values_mut().filter(|r| r.command == command) {

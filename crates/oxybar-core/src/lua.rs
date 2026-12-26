@@ -32,9 +32,10 @@ mod element;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use mlua::{Function, Lua, Table, UserData, Variadic};
+use mlua::{FromLua, Function, Lua, Table, UserData, Variadic};
 
 use crate::platform::Display;
+use crate::process::Cmd;
 use crate::tree::{Message, Spec, Step};
 use crate::value::Value;
 
@@ -114,10 +115,26 @@ fn optional_message(v: &mlua::Value, place: &str) -> mlua::Result<Option<Message
     if v.is_nil() { Ok(None) } else { message(v, place).map(Some) }
 }
 
+/// Reads a command: text for the shell, or a list with a program and its arguments.
+fn cmd(lua: &Lua, v: mlua::Value) -> mlua::Result<Cmd> {
+    let mlua::Value::Table(t) = &v else { return String::from_lua(v, lua).map(Cmd::Shell) };
+    // Everything in the table must be an argument. A `nil` in the middle or a named key is a
+    // mistake, and leaving it out would run something else than what was meant.
+    let count = t.pairs::<mlua::Value, mlua::Value>().count();
+    let arg = |i: usize| match t.get(i)? {
+        v @ (mlua::Value::String(_) | mlua::Value::Integer(_) | mlua::Value::Number(_)) => String::from_lua(v, lua),
+        v => Err(runtime(format!(
+            "a command in oxybar.exec must be a list of strings and numbers, but number {i} is {}",
+            v.type_name()
+        ))),
+    };
+    (1..=count.max(1)).map(arg).collect::<mlua::Result<_>>().map(Cmd::Program)
+}
+
 /// Work that `update` asks for, from `oxybar.exec`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Command {
-    pub cmd: String,
+    pub cmd: Cmd,
     pub timeout: f64,
     /// Sent with the result.
     pub message: Option<Message>,
@@ -126,7 +143,7 @@ pub struct Command {
 impl UserData for Command {}
 
 impl Command {
-    fn new(cmd: String, done: &mlua::Value, opts: Option<Table>) -> mlua::Result<Command> {
+    fn new(cmd: Cmd, done: &mlua::Value, opts: Option<Table>) -> mlua::Result<Command> {
         let timeout = opts.map_or(Ok(None), |o| o.get::<Option<f64>>("timeout"))?.unwrap_or(EXEC_TIMEOUT);
         if !(timeout > 0.0 && timeout <= f64::from(u32::MAX)) {
             return Err(runtime("'timeout' must be a positive number of seconds"));
@@ -293,7 +310,8 @@ fn display(lua: &Lua, d: &Display) -> mlua::Result<Table> {
 }
 
 fn install(lua: &Lua, dir: Option<&Path>) -> mlua::Result<()> {
-    let exec = |_: &Lua, (cmd, done, opts): (String, mlua::Value, Option<Table>)| Command::new(cmd, &done, opts);
+    let exec =
+        |lua: &Lua, (c, done, opts): (mlua::Value, mlua::Value, Option<Table>)| Command::new(cmd(lua, c)?, &done, opts);
     let on = |_: &Lua, (event, m): (String, mlua::Value)| {
         Ok(Subscription::On(event, message(&m, "the second argument of oxybar.on")?))
     };
@@ -399,18 +417,20 @@ mod tests {
             many = function(state)
                 return state, { false, rb.exec('b', 'one'), rb.exec('c', { 'one', 2 }, { timeout = 0.5 }) }
             end,
+            list = function(state) return state, rb.exec({ 'a', 'b c', 3 }) end,
             none = function(state) return state, state.n > 1 and rb.exec('a') end,
             wrong = function(state) state.n = 5 return state, 'x' end,
             unknown = function(state) return state, rb.exec('a', 'nope') end",
             "",
         );
         let mut run = |name: &str| p.update(&msg(name, None), &Value::Nil).map_err(|e| e.to_string());
-        let command = |cmd: &str, timeout, message| Command { cmd: cmd.into(), timeout, message };
+        let command = |cmd: &str, timeout, message| Command { cmd: Cmd::Shell(cmd.into()), timeout, message };
         assert_eq!(run("one").unwrap(), [command("a", EXEC_TIMEOUT, None)]);
         assert_eq!(
             run("many").unwrap(),
             [command("b", EXEC_TIMEOUT, Some(msg("one", None))), command("c", 0.5, Some(msg("one", Some(2.0.into())))),]
         );
+        assert_eq!(run("list").unwrap()[0].cmd, Cmd::Program(vec!["a".into(), "b c".into(), "3".into()]));
         assert_eq!(run("none").unwrap(), []);
         assert!(run("wrong").unwrap_err().contains("commands must come from oxybar.exec, got string"));
         assert!(run("unknown").unwrap_err().contains("'update' has no handler for the message 'nope'"));
@@ -449,6 +469,11 @@ mod tests {
             ("return rb.program { state = 1 }", "oxybar.program needs a 'view' function"),
             ("return rb.program { state = print, view = print }", "'state': unsupported value of type function"),
             ("return rb.program { state = 1, stat = 1 }", "unknown property 'stat' in oxybar.program"),
+            ("rb.exec(print)", "expected string"),
+            ("rb.exec({})", "must be a list of strings and numbers, but number 1 is nil"),
+            ("rb.exec({ 'x', nil, 'y' })", "but number 2 is nil"),
+            ("rb.exec({ 'x', false })", "but number 2 is boolean"),
+            ("rb.exec({ 'x', timeout = 1 })", "but number 2 is nil"),
             ("rb.exec('x', print)", "the second argument of oxybar.exec must be a message"),
             ("rb.exec('x', nil, { timeout = 0 })", "'timeout' must be a positive number of seconds"),
             ("rb.exec('x', nil, { timeout = 1/0 })", "'timeout' must be a positive number of seconds"),

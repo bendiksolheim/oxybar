@@ -186,12 +186,16 @@ function rb.on(event, message) end
 ---@return oxybar.Subscription
 function rb.every(seconds, message) end
 
----A shell command for `update` to return after the state. It runs without blocking the bar.
+---A command for `update` to return after the state. It runs without blocking the bar.
+---
+---A list is a program and its arguments, such as `{ "open", "-a", app }`. They reach the program
+---exactly as they are, so use a list when any of them is a variable. A string is run by `/bin/sh`,
+---for pipes, `&&` and the like. Anything put into one must be quoted for the shell.
 ---
 ---If the same command (equal `cmd`, `message` and `opts`) is started again before it is done, both
 ---run, but only the newest one's result is sent, so an old result never replaces a newer one. To
 ---get every result, give the messages different data.
----@param cmd string
+---@param cmd string|(string|number)[]
 ---@param message? oxybar.Message Sent with an `oxybar.Result` when the command is done. Without one, a failure is logged.
 ---@param opts? oxybar.ExecOptions
 ---@return oxybar.Command

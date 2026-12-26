@@ -64,7 +64,7 @@ return rb.program {
       return state
     end,
     go_to_workspace = function(state, name)
-      return state, rb.exec(("aerospace workspace '%s'"):format(name))
+      return state, rb.exec({ "aerospace", "workspace", name })
     end,
     -- The state is shared by all displays, so it has to say which one the mouse is on.
     battery_entered = function(state, display_id)

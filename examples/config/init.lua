@@ -59,7 +59,7 @@ return rb.program {
       return state
     end,
     open = function(state, app)
-      return state, rb.exec(("open -a '%s'"):format(app))
+      return state, rb.exec({ "open", "-a", app })
     end,
     go_to_space = spaces.go_to,
     refresh_weather = weather.refresh,
