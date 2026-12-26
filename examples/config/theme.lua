@@ -11,7 +11,7 @@ return {
     warning = 0xfffab387,
     danger = 0xfff38ba8,
   },
-  -- Inside each widget, so they line up. Padding isn't inherited, so plugins set it themselves.
+  -- Inside each widget, so they line up. Padding isn't inherited, so views set it themselves.
   padding = 6,
   fonts = {
     icon = "SF Pro:Bold:14",

@@ -43,7 +43,7 @@ pub enum Value {
     Bool(bool),
     Number(f64),
     Str(String),
-    /// Only in event data; styles are flattened to paths.
+    /// Only in state, messages and event data; styles are flattened to paths.
     Table(Vec<(Value, Value)>),
 }
 
@@ -57,6 +57,11 @@ impl Value {
             Value::Table(_) => "table",
         }
     }
+}
+
+/// A table with string keys.
+pub fn table<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::Table(fields.into_iter().map(|(k, v)| (Value::from(k), v)).collect())
 }
 
 impl From<&str> for Value {
@@ -193,17 +198,6 @@ impl Leaf for Color {
     }
 }
 
-/// `None` means "dynamic" (computed from content).
-impl Leaf for Option<f64> {
-    fn from_value(path: &[&str], value: &Value) -> Result<Self, PropError> {
-        match value {
-            Value::Nil => Ok(None),
-            Value::Str(s) if s == "dynamic" => Ok(None),
-            _ => f64::from_value(path, value).map(Some),
-        }
-    }
-}
-
 /// Values a transition can move between. `t` goes from 0 to 1.
 pub trait Lerp {
     fn lerp(&self, to: &Self, t: f64) -> Self;
@@ -224,16 +218,6 @@ impl Lerp for Color {
             (a.lerp(&b, t).round().clamp(0.0, 255.0) as u32) << shift
         };
         Color(ch(24) | ch(16) | ch(8) | ch(0))
-    }
-}
-
-/// A computed size is not known here, so changing to or from one is immediate.
-impl Lerp for Option<f64> {
-    fn lerp(&self, to: &Option<f64>, t: f64) -> Option<f64> {
-        match (self, to) {
-            (Some(a), Some(b)) => Some(a.lerp(b, t)),
-            _ => *to,
-        }
     }
 }
 
@@ -315,11 +299,10 @@ mod tests {
     struct Outer {
         name: String,
         color: Color,
-        width: Option<f64>,
         inner: Inner,
         mode: Mode,
     }
-    props!(Outer { name, color, width, inner, mode });
+    props!(Outer { name, color, inner, mode });
 
     #[derive(Debug, Default, PartialEq, Clone, Copy)]
     enum Mode {
@@ -345,9 +328,6 @@ mod tests {
         assert_eq!(0.0.lerp(&10.0, 0.25), 2.5);
         assert_eq!(Color(0x00000000).lerp(&Color(0xff00ff10), 0.5), Color(0x80008008));
         assert_eq!(Color::TRANSPARENT.lerp(&Color::WHITE, 1.0), Color::WHITE);
-        assert_eq!(Some(1.0).lerp(&Some(3.0), 0.5), Some(2.0));
-        assert_eq!(Some(1.0).lerp(&None, 0.0), None);
-        assert_eq!(None.lerp(&Some(3.0), 0.0), Some(3.0));
     }
 
     #[test]
@@ -375,13 +355,6 @@ mod tests {
         o.set("inner.size", &Value::from(4.5)).unwrap();
         o.set("inner.on", &Value::from(true)).unwrap();
         assert_eq!(o.inner, Inner { size: 4.5, on: true });
-        o.set("width", &Value::from(10.0)).unwrap();
-        assert_eq!(o.width, Some(10.0));
-        o.set("width", &Value::from("dynamic")).unwrap();
-        assert_eq!(o.width, None);
-        o.set("width", &Value::from(1.0)).unwrap();
-        o.set("width", &Value::Nil).unwrap();
-        assert_eq!(o.width, None);
         o.set("mode", &Value::from("slow")).unwrap();
         assert_eq!(o.mode, Mode::Slow);
         o.set("mode", &Value::from("fast")).unwrap();

@@ -1,71 +1,62 @@
-//! The Lua configuration and plugin API.
+//! The Lua configuration API.
 //!
-//! The config file is plain Lua. It gets a `oxybar` module (also `require("oxybar")`).
-//! Plugins describe widgets; the config decides where they go:
+//! The config returns a program, as in the Elm architecture. It has one state, and everything
+//! that happens is a message that `update` turns into a new state:
 //!
 //! ```lua
 //! local rb = require("oxybar")
-//! local function now() return os.date("%H:%M") end
-//! local clock = rb.widget {
-//!   name = "clock",
-//!   state = now,
-//!   every = 10,
-//!   on = {
-//!     tick = now,
-//!     mouse_clicked = function() rb.exec("open -a Calendar") end,
+//! return rb.program {
+//!   state = { time = os.date("%H:%M") },
+//!   subscriptions = { rb.every(10, "tick") },
+//!   update = {
+//!     tick = function(state)
+//!       state.time = os.date("%H:%M")
+//!       return state
+//!     end,
 //!   },
-//!   view = function(state) return { style = { padding = 6 }, state } end,
-//! }
-//! rb.bar {
-//!   style = { height = 32, gap = 8, font = "SF Pro:Semibold:13" },
-//!   right = { rb.group { style = { background = { color = 0xff313244 } }, clock } },
+//!   view = function(state, display)
+//!     return rb.container {
+//!       window = { edge = "top" },
+//!       style = { width = "fill", height = 32, align_x = "right" },
+//!       state.time,
+//!     }
+//!   end,
 //! }
 //! ```
 //!
-//! Handlers in `on` get `(state, env)` and return the new state; `view` turns a state into
-//! what is shown. See [`tree`] for how widgets are placed and [`tasks`] for how they run.
+//! The state is kept here as plain data, and Lua only ever gets a copy. A handler can therefore
+//! change what it was given, and nothing has happened if it fails.
 
-mod tasks;
-mod tree;
-mod view;
+mod element;
 
-use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::Path;
-use std::rc::Rc;
 
-use mlua::{Function, Lua, Table, Variadic};
+use mlua::{Function, Lua, Table, UserData, Variadic};
 
-pub use tasks::{Instance, Task, Timer};
-
-use crate::event::MouseKind;
+use crate::platform::Display;
+use crate::tree::{Message, Spec, Step};
 use crate::value::Value;
-use crate::world::{Effect, World};
 
 /// How long `oxybar.exec` lets a command run, in seconds, unless told otherwise.
 pub const EXEC_TIMEOUT: f64 = 10.0;
 
-/// How deep tables can be nested in the data of `oxybar.trigger`, which also stops tables that
-/// contain themselves.
+/// How deep tables can be nested, which also stops tables that contain themselves.
 const MAX_DEPTH: usize = 16;
-
-pub type Shared = Rc<RefCell<World>>;
-
-/// Builds the event environment for one subscriber, given the name of its widget (if any).
-pub type EnvFn<'a> = dyn Fn(Option<&str>) -> Vec<(String, Value)> + 'a;
 
 fn runtime(msg: impl Into<String>) -> mlua::Error {
     mlua::Error::runtime(msg.into())
 }
 
 /// Converts a scalar Lua value into a [`Value`].
-pub fn from_lua(v: &mlua::Value, path: &str) -> mlua::Result<Value> {
+fn from_lua(v: &mlua::Value, path: &str) -> mlua::Result<Value> {
     match v {
         mlua::Value::Nil => Ok(Value::Nil),
         mlua::Value::Boolean(b) => Ok(Value::Bool(*b)),
         mlua::Value::Integer(i) => Ok(Value::Number(*i as f64)),
         mlua::Value::Number(n) => Ok(Value::Number(*n)),
         mlua::Value::String(s) => Ok(Value::Str(s.to_str()?.to_owned())),
-        other => Err(mlua::Error::runtime(format!("'{path}': unsupported value of type {}", other.type_name()))),
+        other => Err(runtime(format!("'{path}': unsupported value of type {}", other.type_name()))),
     }
 }
 
@@ -77,26 +68,14 @@ fn data(v: &mlua::Value, path: &str, depth: usize) -> mlua::Result<Value> {
     }
     let copy = |pair: mlua::Result<(mlua::Value, mlua::Value)>| {
         let (k, v) = pair?;
-        Ok((from_lua(&k, path)?, data(&v, path, depth - 1)?))
+        let key = from_lua(&k, path)?;
+        let inner = format!("{path}.{}", k.to_string()?);
+        Ok((key, data(&v, &inner, depth - 1)?))
     };
     Ok(Value::Table(table.pairs().map(copy).collect::<mlua::Result<_>>()?))
 }
 
-/// The data given to `oxybar.trigger`.
-fn event_data(table: &Table) -> mlua::Result<Vec<(String, Value)>> {
-    let copy = |pair: mlua::Result<(mlua::Value, mlua::Value)>| {
-        let (k, v) = pair?;
-        let mlua::Value::String(k) = &k else {
-            return Err(runtime(format!("names in an event's data must be strings, got {}", k.type_name())));
-        };
-        let key = k.to_str()?.to_owned();
-        let value = data(&v, &key, MAX_DEPTH)?;
-        Ok((key, value))
-    };
-    table.pairs().map(copy).collect()
-}
-
-pub fn to_lua(lua: &Lua, v: &Value) -> mlua::Result<mlua::Value> {
+fn to_lua(lua: &Lua, v: &Value) -> mlua::Result<mlua::Value> {
     Ok(match v {
         Value::Nil => mlua::Value::Nil,
         Value::Bool(b) => mlua::Value::Boolean(*b),
@@ -113,251 +92,372 @@ pub fn to_lua(lua: &Lua, v: &Value) -> mlua::Result<mlua::Value> {
     })
 }
 
-/// Flattens `{ label = { color = 1 } }` into `[("label.color", 1)]`. Dotted keys are kept.
-pub fn flatten(table: &Table, prefix: &str, out: &mut Vec<(String, Value)>) -> mlua::Result<()> {
-    for pair in table.pairs::<mlua::Value, mlua::Value>() {
-        let (k, v) = pair?;
-        let key = match &k {
-            mlua::Value::String(s) => s.to_str()?.to_owned(),
-            other => {
-                return Err(mlua::Error::runtime(format!("property names must be strings, got {}", other.type_name())));
-            }
-        };
-        let path = if prefix.is_empty() { key } else { format!("{prefix}.{key}") };
-        match &v {
-            mlua::Value::Table(t) => flatten(t, &path, out)?,
-            _ => out.push((path.clone(), from_lua(&v, &path)?)),
-        }
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(())
-}
-
-/// Event names from a string or a list of strings.
-fn event_names(v: mlua::Value) -> mlua::Result<Vec<String>> {
-    match v {
-        mlua::Value::String(s) => Ok(vec![s.to_str()?.to_owned()]),
-        mlua::Value::Table(t) => t.sequence_values::<String>().collect(),
-        other => Err(mlua::Error::runtime(format!("expected event name(s), got {}", other.type_name()))),
-    }
-}
-
-fn subscribe(world: &Shared, events: Vec<String>, func: Function) -> mlua::Result<()> {
-    for event in &events {
-        let instead = match event.as_str() {
-            tasks::TICK => "use oxybar.every",
-            e if MouseKind::ALL.iter().any(|k| k.event() == e) => "handle it in a widget's 'on'",
-            _ => continue,
-        };
-        return Err(runtime(format!("only widgets get '{event}': {instead}")));
-    }
-    let mut w = world.borrow_mut();
-    for event in events {
-        w.subscriptions.push((event, func.clone()));
-    }
-    Ok(())
-}
-
-/// Checks the arguments of `oxybar.exec`.
-fn exec_request(_: &Lua, (cmd, opts): (String, mlua::Value)) -> mlua::Result<tasks::ExecRequest> {
-    let timeout = match &opts {
-        mlua::Value::Nil => EXEC_TIMEOUT,
-        mlua::Value::Table(t) => t.get::<Option<f64>>("timeout")?.unwrap_or(EXEC_TIMEOUT),
-        mlua::Value::Function(_) => {
-            return Err(runtime("oxybar.exec takes no callback: it returns the output and the exit status"));
-        }
-        other => return Err(runtime(format!("exec options must be a table, got {}", other.type_name()))),
+/// Reads a message: a name, or `{ name, data }`. `place` names it in errors.
+fn message(v: &mlua::Value, place: &str) -> mlua::Result<Message> {
+    let (name, data) = match v {
+        mlua::Value::Table(t) => (t.get(1)?, data(&t.get(2)?, place, MAX_DEPTH)?),
+        v => (v.clone(), Value::Nil),
     };
-    if !(timeout > 0.0 && timeout <= f64::from(u32::MAX)) {
-        return Err(runtime("'timeout' must be a positive number of seconds"));
+    let mlua::Value::String(name) = &name else {
+        return Err(runtime(format!("{place} must be a message: a name, or {{ name, data }}")));
+    };
+    Ok(Message { name: name.to_str()?.to_owned(), data: (data != Value::Nil).then_some(data) })
+}
+
+/// The message under a key or in an argument that can be left out.
+fn optional_message(v: &mlua::Value, place: &str) -> mlua::Result<Option<Message>> {
+    if v.is_nil() { Ok(None) } else { message(v, place).map(Some) }
+}
+
+/// Work that `update` asks for, from `oxybar.exec`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Command {
+    pub cmd: String,
+    pub timeout: f64,
+    /// Sent with the result.
+    pub message: Option<Message>,
+}
+
+impl UserData for Command {}
+
+impl Command {
+    fn new(cmd: String, done: &mlua::Value, opts: Option<Table>) -> mlua::Result<Command> {
+        let timeout = opts.map_or(Ok(None), |o| o.get::<Option<f64>>("timeout"))?.unwrap_or(EXEC_TIMEOUT);
+        if !(timeout > 0.0 && timeout <= f64::from(u32::MAX)) {
+            return Err(runtime("'timeout' must be a positive number of seconds"));
+        }
+        Ok(Command { cmd, timeout, message: optional_message(done, "the second argument of oxybar.exec")? })
     }
-    Ok(tasks::ExecRequest { cmd, timeout })
 }
 
-pub struct Runtime {
-    pub lua: Lua,
-    pub world: Shared,
+/// When to send a message.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Subscription {
+    Every(f64, Message),
+    On(String, Message),
 }
 
-impl Runtime {
-    pub fn new(config_dir: Option<&Path>) -> mlua::Result<Runtime> {
+impl UserData for Subscription {}
+
+impl Subscription {
+    fn every(seconds: f64, m: &mlua::Value) -> mlua::Result<Subscription> {
+        if !(seconds > 0.0 && seconds.is_finite()) {
+            return Err(runtime("oxybar.every needs a positive number of seconds"));
+        }
+        Ok(Subscription::Every(seconds, message(m, "the second argument of oxybar.every")?))
+    }
+
+    fn message(&self) -> &Message {
+        let (Subscription::Every(_, message) | Subscription::On(_, message)) = self;
+        message
+    }
+}
+
+/// What `oxybar.program` returns.
+struct Definition {
+    state: Value,
+    subscriptions: Vec<Subscription>,
+    update: BTreeMap<String, Function>,
+    view: Function,
+}
+
+impl UserData for Definition {}
+
+impl Definition {
+    fn parse(t: &Table) -> mlua::Result<Definition> {
+        for pair in t.pairs::<mlua::Value, mlua::Value>() {
+            let key = pair?.0.to_string()?;
+            if !["state", "subscriptions", "update", "view"].contains(&key.as_str()) {
+                return Err(runtime(format!("unknown property '{key}' in oxybar.program")));
+            }
+        }
+        let state: mlua::Value = t.get("state")?;
+        if state.is_nil() {
+            return Err(runtime("oxybar.program needs a 'state'"));
+        }
+        let mut subscriptions = Vec::new();
+        let given: Option<Table> = t.get("subscriptions")?;
+        for (i, s) in given.map_or(Ok(Vec::new()), |t| element::list(&t))? {
+            let s = s.as_userdata().and_then(|s| s.borrow::<Subscription>().ok().map(|s| s.clone()));
+            let error = || runtime(format!("subscription {i} must come from oxybar.on or oxybar.every"));
+            subscriptions.push(s.ok_or_else(error)?);
+        }
+        let update: Option<BTreeMap<String, Function>> = t.get("update")?;
+        let view: Option<Function> = t.get("view")?;
+        let d = Definition {
+            state: data(&state, "state", MAX_DEPTH)?,
+            subscriptions,
+            update: update.unwrap_or_default(),
+            view: view.ok_or_else(|| runtime("oxybar.program needs a 'view' function"))?,
+        };
+        d.subscriptions.iter().try_for_each(|s| d.check(s.message()))?;
+        Ok(d)
+    }
+
+    fn check(&self, m: &Message) -> mlua::Result<()> {
+        if self.update.contains_key(&m.name) {
+            return Ok(());
+        }
+        Err(runtime(format!("'update' has no handler for the message '{}'", m.name)))
+    }
+}
+
+/// A running program.
+pub struct Program {
+    lua: Lua,
+    definition: Definition,
+}
+
+impl Program {
+    /// Runs a config. `dir` is where it finds its modules.
+    pub fn load(source: &str, name: &str, dir: Option<&Path>) -> mlua::Result<Program> {
         let lua = Lua::new();
-        let world: Shared = Rc::new(RefCell::new(World::default()));
-        let rt = Runtime { lua, world };
-        rt.install(config_dir)?;
-        Ok(rt)
+        install(&lua, dir)?;
+        let result: mlua::Value = lua.load(source).set_name(name).eval()?;
+        let definition = result.as_userdata().and_then(|p| p.take::<Definition>().ok());
+        let definition = definition.ok_or_else(|| runtime("the config must return an oxybar.program"))?;
+        Ok(Program { lua, definition })
     }
 
-    fn install(&self, config_dir: Option<&Path>) -> mlua::Result<()> {
-        let lua = &self.lua;
-        let rb = lua.create_table()?;
-        let text = |_: &Lua, (s, style): (mlua::Value, mlua::Value)| view::TextSpec::new(&s, &style);
-        let map_view = |_: &Lua, (widget, f): (mlua::Value, Function)| tree::Widget::map_view(&widget, f);
-        let mut api = vec![
-            ("widget", lua.create_function(|_, t: Table| tree::Widget::parse(&t))),
-            ("text", lua.create_function(text)),
-            ("container", lua.create_function(|_, t: Table| view::ContainerSpec::parse(&t))),
-            ("map_view", lua.create_function(map_view)),
-            ("group", lua.create_function(|_, t: Table| tree::Group::parse(&t))),
-        ];
+    pub fn state(&self) -> &Value {
+        &self.definition.state
+    }
 
-        let w = self.world.clone();
-        api.push((
-            "bar",
-            lua.create_function(move |lua, t: Table| {
-                if std::mem::replace(&mut w.borrow_mut().bar_built, true) {
-                    return Err(mlua::Error::runtime("oxybar.bar can only be called once"));
-                }
-                tree::build(lua, &w, tree::BarSpec::parse(&t)?)
-            }),
-        ));
+    pub fn subscriptions(&self) -> &[Subscription] {
+        &self.definition.subscriptions
+    }
 
-        let w = self.world.clone();
-        api.push((
-            "reload",
-            lua.create_function(move |_, ()| {
-                w.borrow_mut().effects.push(Effect::Reload);
-                Ok(())
-            }),
-        ));
-
-        let w = self.world.clone();
-        api.push((
-            "subscribe",
-            lua.create_function(move |_, (events, func): (mlua::Value, Function)| {
-                subscribe(&w, event_names(events)?, func)
-            }),
-        ));
-
-        for (name, repeat) in [("every", true), ("after", false)] {
-            let w = self.world.clone();
-            api.push((
-                name,
-                lua.create_function(move |_, (seconds, func): (f64, Function)| {
-                    let mut w = w.borrow_mut();
-                    let now = w.now;
-                    Ok(w.timers.add(now, seconds, repeat, Timer::Call(func)))
-                }),
-            ));
+    /// Handles a message. The handler gets the state, the message's own data if it has any, and
+    /// then `event`. On an error the state stays as it was.
+    pub fn update(&mut self, m: &Message, event: &Value) -> mlua::Result<Vec<Command>> {
+        let d = &self.definition;
+        let handler = d.update.get(&m.name).expect("messages are checked before they are sent");
+        let state = to_lua(&self.lua, &d.state)?;
+        let args: Vec<mlua::Value> =
+            m.data.iter().chain([event]).map(|v| to_lua(&self.lua, v)).collect::<mlua::Result<_>>()?;
+        let (state, commands): (mlua::Value, mlua::Value) = handler.call((state, Variadic::from_iter(args)))?;
+        if state.is_nil() {
+            return Err(runtime("it returned no state, so nothing has changed; end it with 'return state'"));
         }
+        let commands = self.commands(commands)?;
+        self.definition.state = data(&state, "state", MAX_DEPTH)?;
+        Ok(commands)
+    }
 
-        let w = self.world.clone();
-        api.push(("cancel", lua.create_function(move |_, id: u64| Ok(w.borrow_mut().timers.cancel(id)))));
+    /// The second value from a handler: a command, or a list of them.
+    fn commands(&self, v: mlua::Value) -> mlua::Result<Vec<Command>> {
+        let values = match &v {
+            mlua::Value::Table(t) => element::list(t)?.into_iter().map(|(_, v)| v).collect(),
+            v if element::is_nothing(v) => Vec::new(),
+            _ => vec![v],
+        };
+        let command = |v: mlua::Value| {
+            let command = v.as_userdata().and_then(|c| c.borrow::<Command>().ok().map(|c| c.clone()));
+            let error = || runtime(format!("commands must come from oxybar.exec, got {}", v.type_name()));
+            let command = command.ok_or_else(error)?;
+            command.message.iter().try_for_each(|m| self.definition.check(m))?;
+            Ok(command)
+        };
+        values.into_iter().map(command).collect()
+    }
 
-        let request = lua.create_function(exec_request)?;
-        api.push(("exec", lua.load(include_str!("lua/exec.lua")).set_name("=oxybar.exec").call(request)));
-
-        let w = self.world.clone();
-        api.push((
-            "trigger",
-            lua.create_function(move |_, (event, env): (String, Option<Table>)| {
-                let env = env.as_ref().map_or(Ok(Vec::new()), event_data)?;
-                w.borrow_mut().effects.push(Effect::Trigger { event, env });
-                Ok(())
-            }),
-        ));
-
-        let w = self.world.clone();
-        api.push((
-            "displays",
-            lua.create_function(move |lua, ()| {
-                let displays = w.borrow().displays.clone();
-                displays
-                    .iter()
-                    .map(|d| {
-                        let t = lua.create_table()?;
-                        t.set("id", d.id)?;
-                        t.set("arrangement", d.arrangement)?;
-                        t.set("x", d.frame.x)?;
-                        t.set("y", d.frame.y)?;
-                        t.set("width", d.frame.width)?;
-                        t.set("height", d.frame.height)?;
-                        t.set("space", d.space)?;
-                        t.set("main", d.is_main)?;
-                        t.set("active", d.is_active)?;
-                        Ok(t)
-                    })
-                    .collect::<mlua::Result<Vec<_>>>()
-            }),
-        ));
-
-        api.push((
-            "log",
-            lua.create_function(|_, args: Variadic<mlua::Value>| {
-                let parts: Vec<String> = args.iter().map(|v| v.to_string().unwrap_or_default()).collect();
-                tracing::info!(target: "lua", "{}", parts.join(" "));
-                Ok(())
-            }),
-        ));
-
-        for (name, f) in api {
-            rb.set(name, f?)?;
+    /// The windows on a display.
+    pub fn view(&self, d: &Display) -> mlua::Result<Vec<(Step, Spec)>> {
+        let state = to_lua(&self.lua, &self.definition.state)?;
+        let result: mlua::Value = self.definition.view.call((state, display(&self.lua, d)?))?;
+        let roots = element::roots(&result)?;
+        for (_, root) in &roots {
+            root.visit(&mut |spec| spec.on.messages().try_for_each(|m| self.definition.check(m)))?;
         }
+        Ok(roots)
+    }
+}
 
-        if let Some(dir) = config_dir {
-            let dir = dir.to_string_lossy();
-            rb.set("config_dir", dir.as_ref())?;
-            let package: Table = lua.globals().get("package")?;
-            let path: String = package.get("path")?;
-            package.set("path", format!("{dir}/?.lua;{dir}/?/init.lua;{path}"))?;
-        }
+/// What a view gets to know about a display.
+fn display(lua: &Lua, d: &Display) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("id", d.id)?;
+    t.set("arrangement", d.arrangement)?;
+    t.set("width", d.frame.width)?;
+    t.set("height", d.frame.height)?;
+    t.set("notch_width", d.notch_width)?;
+    t.set("space", d.space)?;
+    t.set("is_main", d.is_main)?;
+    t.set("is_active", d.is_active)?;
+    Ok(t)
+}
 
-        let loaded: Table = lua.globals().get::<Table>("package")?.get("loaded")?;
-        loaded.set("oxybar", &rb)?;
-        lua.globals().set("oxybar", rb)?;
+fn install(lua: &Lua, dir: Option<&Path>) -> mlua::Result<()> {
+    let exec = |_: &Lua, (cmd, done, opts): (String, mlua::Value, Option<Table>)| Command::new(cmd, &done, opts);
+    let on = |_: &Lua, (event, m): (String, mlua::Value)| {
+        Ok(Subscription::On(event, message(&m, "the second argument of oxybar.on")?))
+    };
+    let log = |_: &Lua, args: Variadic<mlua::Value>| {
+        let parts: Vec<String> = args.iter().map(|v| v.to_string().unwrap_or_default()).collect();
+        tracing::info!(target: "lua", "{}", parts.join(" "));
         Ok(())
-    }
+    };
+    let rb = lua.create_table()?;
+    rb.set("program", lua.create_function(|_, t: Table| Definition::parse(&t))?)?;
+    rb.set("container", lua.create_function(|_, t: Table| element::container(&t))?)?;
+    rb.set("text", lua.create_function(|_, (s, style): (mlua::Value, mlua::Value)| element::text(&s, &style))?)?;
+    rb.set("every", lua.create_function(|_, (s, m): (f64, mlua::Value)| Subscription::every(s, &m))?)?;
+    rb.set("on", lua.create_function(on)?)?;
+    rb.set("exec", lua.create_function(exec)?)?;
+    rb.set("log", lua.create_function(log)?)?;
 
-    /// Runs a chunk of Lua (the config file, or a test snippet).
-    pub fn exec(&self, source: &str, name: &str) -> mlua::Result<()> {
-        self.lua.load(source).set_name(name).exec()
+    let package: Table = lua.globals().get("package")?;
+    if let Some(dir) = dir {
+        let dir = dir.to_string_lossy();
+        rb.set("config_dir", dir.as_ref())?;
+        let path: String = package.get("path")?;
+        package.set("path", format!("{dir}/?.lua;{dir}/?/init.lua;{path}"))?;
     }
-
-    pub fn env_table(&self, pairs: &[(String, Value)]) -> mlua::Result<Table> {
-        let t = self.lua.create_table()?;
-        for (k, v) in pairs {
-            t.set(k.as_str(), to_lua(&self.lua, v)?)?;
-        }
-        Ok(t)
-    }
+    package.get::<Table>("loaded")?.set("oxybar", rb)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::display;
+    use crate::testutil::{display, logs};
+    use crate::tree::SpecContent;
+    use crate::value::table;
 
-    fn rt() -> Runtime {
-        Runtime::new(None).unwrap()
+    fn load(source: &str) -> mlua::Result<Program> {
+        Program::load(&format!("local rb = require('oxybar')\n{source}"), "test", None)
     }
 
-    fn err(rt: &Runtime, src: &str) -> String {
-        rt.exec(src, "test").unwrap_err().to_string()
+    fn load_error(source: &str) -> String {
+        load(source).err().expect("it should not load").to_string()
+    }
+
+    /// A program with the given handlers and view, whose state is `{ n = 1, deep = { list = { 1 } } }`.
+    fn program(update: &str, view: &str) -> Program {
+        load(&format!(
+            "return rb.program {{
+                state = {{ n = 1, deep = {{ list = {{ 1 }} }} }},
+                update = {{ {update} }},
+                view = function(state, display) {view} end,
+            }}"
+        ))
+        .unwrap()
+    }
+
+    fn msg(name: &str, data: Option<Value>) -> Message {
+        Message { name: name.into(), data }
+    }
+
+    /// What a program's only text says.
+    fn shown(p: &Program) -> String {
+        let (_, root) = p.view(&display(7, 1, 0.0)).unwrap().remove(0);
+        let SpecContent::Children(children) = root.content else { panic!() };
+        let SpecContent::Text(text) = &children[0].1.content else { panic!() };
+        text.clone()
     }
 
     #[test]
-    fn api_errors() {
-        let rt = rt();
-        rt.exec("oxybar.bar {}", "t").unwrap();
-        assert!(err(&rt, "oxybar.bar {}").contains("oxybar.bar can only be called once"));
-        assert!(err(&rt, "oxybar.subscribe(1, function() end)").contains("expected event name(s), got integer"));
-        for (event, instead) in [("'mouse_clicked'", "a widget's 'on'"), ("{ 'x', 'tick' }", "oxybar.every")] {
-            let e = err(&rt, &format!("oxybar.subscribe({event}, function() end)"));
-            assert!(e.contains("only widgets get '") && e.contains(instead), "{e}");
-        }
-        assert!(rt.world.borrow().subscriptions.is_empty());
-        for (data, expected) in [
-            ("{ 1 }", "names in an event's data must be strings, got integer"),
-            ("{ a = { b = print } }", "'a': unsupported value of type function"),
-            ("{ a = { [print] = 1 } }", "'a': unsupported value of type function"),
-            ("(function() local t = {} t.t = t return t end)()", "'t': tables are nested too deeply"),
+    fn handlers_change_a_copy_of_the_state() {
+        let mut p = program(
+            "add = function(state, by, event)
+                state.n = state.n + by + event.x
+                table.insert(state.deep.list, by)
+                return state
+            end,
+            fails = function(state) state.n = 100 error('oops') end,
+            forgets = function(state) state.n = 100 end,
+            odd = function(state) state.deep.f = print return state end,
+            loops = function(state) state.deep.state = state return state end,
+            only_command = function() return rb.exec('x') end",
+            "return rb.container { window = {}, state.n .. ' ' .. #state.deep.list .. ' ' .. display.id }",
+        );
+        assert_eq!(shown(&p), "1 1 7");
+        let event = table([("x", 10.0.into())]);
+        assert_eq!(p.update(&msg("add", Some(5.0.into())), &event).unwrap(), []);
+        assert_eq!(shown(&p), "16 2 7");
+        for (name, expected) in [
+            ("fails", "oops"),
+            ("forgets", "it returned no state"),
+            ("odd", "'state.deep.f': unsupported value of type function"),
+            ("loops", "tables are nested too deeply"),
+            ("only_command", "'state': unsupported value of type userdata"),
         ] {
-            let e = err(&rt, &format!("oxybar.trigger('x', {data})"));
-            assert!(e.contains(expected), "{data}: {e}");
+            let e = p.update(&msg(name, None), &Value::Nil).unwrap_err().to_string();
+            assert!(e.contains(expected), "{name}: {e}");
         }
-        for removed in ["add", "default", "bracket", "item", "remove", "add_event", "set", "get", "extend", "animate"] {
-            assert!(err(&rt, &format!("oxybar.{removed}('x')")).contains("attempt to call a nil value"));
+        assert_eq!(shown(&p), "16 2 7");
+    }
+
+    #[test]
+    fn handlers_return_commands() {
+        let mut p = program(
+            "one = function(state) return state, rb.exec('a') end,
+            many = function(state)
+                return state, { false, rb.exec('b', 'one'), rb.exec('c', { 'one', 2 }, { timeout = 0.5 }) }
+            end,
+            none = function(state) return state, state.n > 1 and rb.exec('a') end,
+            wrong = function(state) state.n = 5 return state, 'x' end,
+            unknown = function(state) return state, rb.exec('a', 'nope') end",
+            "",
+        );
+        let mut run = |name: &str| p.update(&msg(name, None), &Value::Nil).map_err(|e| e.to_string());
+        let command = |cmd: &str, timeout, message| Command { cmd: cmd.into(), timeout, message };
+        assert_eq!(run("one").unwrap(), [command("a", EXEC_TIMEOUT, None)]);
+        assert_eq!(
+            run("many").unwrap(),
+            [command("b", EXEC_TIMEOUT, Some(msg("one", None))), command("c", 0.5, Some(msg("one", Some(2.0.into())))),]
+        );
+        assert_eq!(run("none").unwrap(), []);
+        assert!(run("wrong").unwrap_err().contains("commands must come from oxybar.exec, got string"));
+        assert!(run("unknown").unwrap_err().contains("'update' has no handler for the message 'nope'"));
+        assert!(matches!(p.state(), Value::Table(t) if t.contains(&("n".into(), 1.0.into()))));
+    }
+
+    #[test]
+    fn subscriptions_are_checked_when_loading() {
+        let with = |subscriptions: &str| {
+            format!(
+                "return rb.program {{ state = 0, view = print, update = {{ a = print }}, subscriptions = {subscriptions} }}"
+            )
+        };
+        let p = load(&with("{ rb.every(2, 'a'), false, rb.on('woke', { 'a', 1 }) }")).unwrap();
+        let expected =
+            [Subscription::Every(2.0, msg("a", None)), Subscription::On("woke".into(), msg("a", Some(1.0.into())))];
+        assert_eq!(p.subscriptions(), expected);
+        for (subscriptions, expected) in [
+            ("{ rb.on('x', 'nope') }", "'update' has no handler for the message 'nope'"),
+            ("{ 'x' }", "subscription 1 must come from oxybar.on or oxybar.every"),
+            ("{ rb.on('x') }", "the second argument of oxybar.on must be a message"),
+            ("{ rb.every(1, print) }", "the second argument of oxybar.every must be a message"),
+            ("{ rb.every(0, 'a') }", "oxybar.every needs a positive number of seconds"),
+        ] {
+            let e = load_error(&with(subscriptions));
+            assert!(e.contains(expected), "{subscriptions}: {e}");
         }
+    }
+
+    #[test]
+    fn configs_must_return_a_program() {
+        for (source, expected) in [
+            ("", "the config must return an oxybar.program"),
+            ("return rb.on('x', 'y')", "the config must return an oxybar.program"),
+            ("return rb.program {}", "oxybar.program needs a 'state'"),
+            ("return rb.program { state = 1 }", "oxybar.program needs a 'view' function"),
+            ("return rb.program { state = print, view = print }", "'state': unsupported value of type function"),
+            ("return rb.program { state = 1, stat = 1 }", "unknown property 'stat' in oxybar.program"),
+            ("rb.exec('x', print)", "the second argument of oxybar.exec must be a message"),
+            ("rb.exec('x', nil, { timeout = 0 })", "'timeout' must be a positive number of seconds"),
+            ("rb.exec('x', nil, { timeout = 1/0 })", "'timeout' must be a positive number of seconds"),
+        ] {
+            let e = load_error(source);
+            assert!(e.contains(expected), "{source}: {e}");
+        }
+    }
+
+    #[test]
+    fn views_can_only_send_known_messages() {
+        let p = program("", "return rb.container { window = {}, rb.container { on_enter = 'nope' } }");
+        let e = p.view(&display(1, 1, 0.0)).unwrap_err().to_string();
+        assert!(e.contains("'update' has no handler for the message 'nope'"), "{e}");
     }
 
     #[test]
@@ -366,95 +466,15 @@ mod tests {
         for v in [Value::Nil, Value::from(true), Value::from(2.0), Value::from(2.5), Value::from("s")] {
             assert_eq!(from_lua(&to_lua(&lua, &v).unwrap(), "p").unwrap(), v);
         }
-        let list = Value::Table(vec![(Value::from(1.0), Value::from("x"))]);
-        let nested = Value::Table(vec![(Value::from("list"), list)]);
-        assert_eq!(data(&to_lua(&lua, &nested).unwrap(), "p", 2).unwrap(), nested);
-    }
-
-    #[test]
-    fn timers_trigger_and_events() {
-        let rt = rt();
-        rt.world.borrow_mut().now = 100.0;
-        rt.exec(
-            r#"
-            local id = oxybar.every(5, function() end)
-            oxybar.after(1, function() end)
-            assert(oxybar.cancel(id) == true)
-            assert(oxybar.cancel(id) == false)
-            oxybar.subscribe({ "a", "b" }, function() end)
-            oxybar.subscribe("a", function() end)
-            oxybar.trigger("custom", { a = 1, b = "two" })
-            oxybar.trigger("bare")
-            oxybar.reload()
-            "#,
-            "t",
-        )
-        .unwrap();
-        let w = rt.world.borrow();
-        assert_eq!(w.timers.next_deadline(), Some(101.0));
-        assert_eq!([w.subscribers("a").len(), w.subscribers("b").len()], [2, 1]);
-        assert!(matches!(&w.effects[0], Effect::Trigger { event, env } if event == "custom" && env.len() == 2));
-        assert!(matches!(&w.effects[1], Effect::Trigger { env, .. } if env.is_empty()));
-        assert!(matches!(&w.effects[2], Effect::Reload));
-    }
-
-    #[test]
-    fn exec_options() {
-        let rt = rt();
-        let exec =
-            |args: &str| rt.fire(Timer::Call(rt.lua.load(format!("oxybar.exec({args})")).into_function().unwrap()));
-        exec("'one'");
-        exec("'two', { timeout = 0.5 }");
-        exec("'three', {}");
-        let requests: Vec<_> = std::mem::take(&mut rt.world.borrow_mut().effects)
-            .into_iter()
-            .filter_map(|e| if let Effect::Exec { cmd, timeout, .. } = e { Some((cmd, timeout)) } else { None })
-            .collect();
-        assert_eq!(requests, [("one".into(), EXEC_TIMEOUT), ("two".into(), 0.5), ("three".into(), EXEC_TIMEOUT)]);
-        for (args, expected) in [
-            ("'x', function() end", "oxybar.exec takes no callback"),
-            ("'x', 1", "exec options must be a table, got integer"),
-            ("'x', { timeout = 0 }", "'timeout' must be a positive number of seconds"),
-            ("'x', { timeout = 1/0 }", "'timeout' must be a positive number of seconds"),
-        ] {
-            let out = crate::testutil::logs(None, || exec(args));
-            assert!(out.contains(expected), "{args}: {out}");
-        }
-    }
-
-    #[test]
-    fn displays_log_and_package_path() {
-        let dir = std::env::temp_dir().join(format!("oxybar-lua-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("plugins")).unwrap();
-        std::fs::write(dir.join("plugins/hello.lua"), "return { greet = function() return 'hi' end }").unwrap();
-        let rt = Runtime::new(Some(&dir)).unwrap();
-        rt.world.borrow_mut().displays = vec![display(4, 1, 0.0)];
-        let config = r#"
-            local d = oxybar.displays()
-            assert(#d == 1 and d[1].id == 4 and d[1].main == true and d[1].width == 1000)
-            assert(require("plugins.hello").greet() == "hi")
-            assert(oxybar.config_dir ~= nil)
-            oxybar.log("hello", 1, nil, true)
-            "#;
-        let out = crate::testutil::logs(None, || rt.exec(config, "t").unwrap());
-        assert!(out.ends_with("INFO lua: hello 1 nil true\n"), "{out}");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn env_tables() {
-        let rt = rt();
-        let t = rt.env_table(&[("a".into(), Value::from(1.0)), ("b".into(), Value::from("x"))]).unwrap();
-        assert_eq!(t.get::<i64>("a").unwrap(), 1);
-        assert_eq!(t.get::<String>("b").unwrap(), "x");
     }
 
     /// `types/oxybar.lua` is what editors know about the API.
     #[test]
     fn editor_types_match_the_api() {
         let types = include_str!("../../../types/oxybar.lua");
-        let rt = rt();
-        let api: Table = rt.lua.globals().get("oxybar").unwrap();
+        let lua = Lua::new();
+        install(&lua, None).unwrap();
+        let api: Table = lua.load("return require('oxybar')").eval().unwrap();
         let mut names: Vec<String> = api.pairs::<String, Function>().map(|p| p.unwrap().0).collect();
         let functions = types.lines().filter_map(|l| l.strip_prefix("function rb.")?.split('(').next());
         let mut typed: Vec<&str> = functions.collect();
@@ -463,27 +483,27 @@ mod tests {
         assert_eq!(typed, names);
 
         // Each `props!(Name { a, b })` is a class `oxybar.Name` with the same properties.
-        let props: Vec<&str> = include_str!("style.rs").lines().filter_map(|l| l.strip_prefix("props!(")).collect();
+        let props: Vec<&str> = include_str!("style.rs").split("\nprops!(").skip(1).collect();
         assert!(!props.is_empty());
-        for line in props {
-            let (name, properties) = line.trim_end_matches(" });").split_once(" { ").unwrap();
+        for declaration in props {
+            let (name, rest) = declaration.split_once(" {").unwrap();
+            let properties = rest.split_once('}').unwrap().0.split(',').map(str::trim).filter(|p| !p.is_empty());
             let class = types.split_once(&format!("---@class oxybar.{name}\n")).expect(name).1;
             let fields = class.lines().map_while(|l| l.strip_prefix("---@field ")?.split('?').next());
-            // The bar's regions are not properties.
-            let fields = fields.filter(|f| name != "Bar" || !tree::REGIONS.iter().any(|r| r.0 == *f));
-            assert_eq!(fields.collect::<Vec<_>>(), properties.split(", ").collect::<Vec<_>>(), "{name}");
+            assert_eq!(fields.collect::<Vec<_>>(), properties.collect::<Vec<_>>(), "{name}");
         }
+    }
 
-        // Containers have the style of widgets, without its last property.
-        let fields = |class: &str| {
-            let class = types.split_once(&format!("---@class oxybar.{class}\n")).unwrap().1;
-            class.lines().map_while(|l| l.strip_prefix("---@field ")).collect::<Vec<_>>()
-        };
-        let widget = fields("WidgetStyle");
-        let (transition, shared) = widget.split_last().unwrap();
-        assert!(transition.starts_with("transition?"));
-        let names =
-            |fields: &[&str]| fields.iter().map(|f| f.split('?').next().unwrap().to_owned()).collect::<Vec<_>>();
-        assert_eq!(names(&fields("ContainerStyle")), names(shared));
+    #[test]
+    fn modules_and_logging() {
+        let dir = std::env::temp_dir().join(format!("oxybar-lua-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("views")).unwrap();
+        std::fs::write(dir.join("views/hello.lua"), "return 'hi'").unwrap();
+        let source = "local rb = require('oxybar')
+            rb.log(require('views.hello'), 1, nil, true, rb.config_dir ~= nil)
+            return rb.program { state = 1, view = print }";
+        let out = logs(None, || assert!(Program::load(source, "t", Some(&dir)).is_ok()));
+        assert!(out.ends_with("INFO lua: hi 1 nil true true\n"), "{out}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

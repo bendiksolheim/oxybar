@@ -85,15 +85,19 @@ fn display_uuid(did: u32) -> String {
     }
 }
 
-/// Height of the camera housing on each screen, keyed by display id.
-fn notch_heights(mtm: MainThreadMarker) -> Vec<(u32, f64)> {
+/// Width of the camera housing on each screen, keyed by display id.
+fn notch_widths(mtm: MainThreadMarker) -> Vec<(u32, f64)> {
     NSScreen::screens(mtm)
         .iter()
         .filter_map(|screen| {
             let desc = screen.deviceDescription();
             let number = desc.objectForKey(&NSString::from_str("NSScreenNumber"))?;
             let number = number.downcast::<NSNumber>().ok()?;
-            Some((number.unsignedIntValue(), screen.safeAreaInsets().top))
+            // The menu bar's areas on either side of the housing, which are empty without one.
+            let (left, right) = (screen.auxiliaryTopLeftArea(), screen.auxiliaryTopRightArea());
+            let sides = left.size.width + right.size.width;
+            let width = if sides > 0.0 { screen.frame().size.width - sides } else { 0.0 };
+            Some((number.unsignedIntValue(), width))
         })
         .collect()
 }
@@ -117,7 +121,7 @@ pub fn query(cid: Cid, mtm: MainThreadMarker) -> Vec<Display> {
     unsafe { SLSGetMenuBarAutohideEnabled(cid, &mut autohide) };
     let managed = managed_displays(cid);
     let all_spaces: Vec<i64> = managed.iter().flat_map(|m| m.spaces.iter().map(|s| s.0)).collect();
-    let notches = notch_heights(mtm);
+    let notches = notch_widths(mtm);
 
     ids[..count as usize]
         .iter()
@@ -142,7 +146,7 @@ pub fn query(cid: Cid, mtm: MainThreadMarker) -> Vec<Display> {
                 arrangement: i + 1,
                 frame,
                 scale,
-                notch_height: notches.iter().find(|n| n.0 == did).map_or(0.0, |n| n.1),
+                notch_width: notches.iter().find(|n| n.0 == did).map_or(0.0, |n| n.1),
                 menu_bar_height: if menu_bar > 0 { f64::from(menu_bar) } else { DEFAULT_MENU_BAR_HEIGHT },
                 menu_bar_visible: autohide == 0,
                 is_main: did == main,

@@ -5,6 +5,7 @@
 
 use crate::geometry::Rect;
 use crate::style::Font;
+use crate::tree::Id;
 use crate::value::Color;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -15,8 +16,8 @@ pub struct Display {
     /// Global frame, top-left origin.
     pub frame: Rect,
     pub scale: f64,
-    /// Height of the camera housing; `0` if the display has no notch.
-    pub notch_height: f64,
+    /// Width of the camera housing; `0` if the display has no notch.
+    pub notch_width: f64,
     pub menu_bar_height: f64,
     /// True if the native menu bar permanently takes up space (autohide is off).
     pub menu_bar_visible: bool,
@@ -51,12 +52,6 @@ pub struct TextMetrics {
     pub descent: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum WindowKey {
-    Bar { display: u32 },
-    Popup { display: u32, host: String },
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum DrawOp {
     /// A rounded rectangle, filled and/or stroked.
@@ -82,13 +77,13 @@ pub struct WindowProps {
 pub enum LayerChange {
     /// Create or update a layer. `ops` is `None` when the contents are unchanged.
     Upsert {
-        key: String,
+        key: Id,
         z: usize,
         frame: Rect,
         ops: Option<Vec<DrawOp>>,
     },
     Remove {
-        key: String,
+        key: Id,
     },
 }
 
@@ -96,14 +91,14 @@ pub enum LayerChange {
 pub enum WindowChange {
     /// Create the window if needed, then apply whatever changed.
     Update {
-        key: WindowKey,
+        key: Id,
         props: Option<WindowProps>,
         layers: Vec<LayerChange>,
         /// Hover tracking rects in window-local coordinates, when they changed.
         tracking: Option<Vec<Rect>>,
     },
     Close {
-        key: WindowKey,
+        key: Id,
     },
 }
 
