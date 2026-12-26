@@ -3,12 +3,12 @@
 
 use std::collections::BTreeMap;
 
-use crate::geometry::Rect;
-use crate::layout::{BarLayout, ItemLayout, TextLayout};
+use crate::geometry::{Point, Rect};
+use crate::layout::{BarLayout, BoxLayout, ContentLayout, ItemLayout, TextLayout};
 use crate::model::{Item, Model};
 use crate::platform::{DrawOp, LayerChange, WindowChange, WindowKey, WindowProps};
 use crate::style::Background;
-use crate::view::Text;
+use crate::view::{Id, Text, View};
 
 /// SketchyBar's popup level, and the level used when popups are not topmost.
 pub const POPUP_LEVEL: i32 = 101;
@@ -28,8 +28,29 @@ pub struct WindowScene {
     pub props: WindowProps,
     pub layers: Vec<Layer>,
     pub tracking: Vec<Rect>,
-    /// Item rects in global coordinates, top-most first, for hit-testing.
-    pub hits: Vec<(String, Rect)>,
+    /// What reacts to the mouse, top-most first.
+    pub hits: Vec<Hit>,
+}
+
+/// An area that reacts to the mouse: a widget, or a container in one. Rects are global.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hit {
+    pub widget: String,
+    /// The widget's own area.
+    pub rect: Rect,
+    /// The container and those around it, from the inside out. Empty for the widget itself.
+    pub containers: Vec<(Id, Rect)>,
+}
+
+impl Hit {
+    pub fn contains(&self, p: Point) -> bool {
+        self.containers.first().map_or(self.rect, |c| c.1).contains(p)
+    }
+
+    /// The keys of the containers it is in.
+    pub fn keys(&self) -> Vec<String> {
+        self.containers.iter().filter_map(|(id, _)| id.own_key().cloned()).collect()
+    }
 }
 
 fn rect_op(rect: Rect, bg: &Background) -> DrawOp {
@@ -61,7 +82,7 @@ fn translate(op: DrawOp, dx: f64, dy: f64) -> DrawOp {
             DrawOp::Rect { rect: rect.offset(dx, dy), radius, fill, border, border_width }
         }
         DrawOp::Text { origin, clip, text, font, color } => DrawOp::Text {
-            origin: crate::geometry::Point::new(origin.x + dx, origin.y + dy),
+            origin: Point::new(origin.x + dx, origin.y + dy),
             clip: clip.offset(dx, dy),
             text,
             font,
@@ -70,19 +91,25 @@ fn translate(op: DrawOp, dx: f64, dy: f64) -> DrawOp {
     }
 }
 
-/// One layer per item, sized to everything the item draws.
-fn item_layer(model: &Model, l: &ItemLayout) -> Layer {
-    let view = item_of(model, &l.name).view.as_ref().expect("only items with a view are laid out");
-    let mut ops = Vec::new();
-    if let Some(bg) = l.background {
+/// Draws a widget or container, and then what is inside.
+fn box_ops(view: &View, layout: &BoxLayout, ops: &mut Vec<DrawOp>) {
+    if let Some(bg) = layout.background {
         ops.push(rect_op(bg, &view.style.background));
     }
-    for (text, layout) in view.content.iter().zip(&l.content) {
-        if let Some(layout) = layout {
-            text_ops(text, layout, &mut ops);
+    for (content, layout) in view.content.iter().zip(&layout.content) {
+        match layout {
+            Some(ContentLayout::Text(layout)) => text_ops(content.text(), layout, ops),
+            Some(ContentLayout::Container(layout)) => box_ops(&content.container().view, layout, ops),
+            None => {}
         }
     }
-    let frame = l.bounds();
+}
+
+/// One layer per item, sized to everything the item draws.
+fn item_layer(model: &Model, l: &ItemLayout) -> Layer {
+    let mut ops = Vec::new();
+    box_ops(view_of(model, l), &l.root, &mut ops);
+    let frame = l.root.bounds();
     let ops = ops.into_iter().map(|op| translate(op, -frame.x, -frame.y)).collect();
     Layer { key: format!("item:{}", l.name), frame, ops }
 }
@@ -96,8 +123,43 @@ fn item_of<'a>(model: &'a Model, name: &str) -> &'a Item {
     model.item(name).expect("layouts are built from the same model")
 }
 
-fn hits(items: &[ItemLayout], origin: Rect) -> Vec<(String, Rect)> {
-    items.iter().rev().map(|i| (i.name.clone(), i.frame.offset(origin.x, origin.y))).collect()
+fn view_of<'a>(model: &'a Model, l: &ItemLayout) -> &'a View {
+    item_of(model, &l.name).view.as_ref().expect("only items with a view are laid out")
+}
+
+/// Adds a hit for each container in a view, those around it before the ones inside.
+fn container_hits(view: &View, layout: &BoxLayout, around: &Hit, origin: Rect, out: &mut Vec<Hit>) {
+    for (content, layout) in view.content.iter().zip(&layout.content) {
+        let Some(ContentLayout::Container(layout)) = layout else { continue };
+        let container = content.container();
+        let mut hit = around.clone();
+        hit.containers.insert(0, (container.id.clone(), layout.frame.offset(origin.x, origin.y)));
+        out.push(hit.clone());
+        container_hits(&container.view, layout, &hit, origin, out);
+    }
+}
+
+/// What reacts to the mouse in a window at `origin`, top-most first.
+fn hits(model: &Model, items: &[ItemLayout], origin: Rect) -> Vec<Hit> {
+    let mut out = Vec::new();
+    for i in items {
+        let rect = i.root.frame.offset(origin.x, origin.y);
+        let widget = Hit { widget: i.name.clone(), rect, containers: Vec::new() };
+        out.push(widget.clone());
+        container_hits(view_of(model, i), &i.root, &widget, origin, &mut out);
+    }
+    out.reverse();
+    out
+}
+
+/// The areas where a window at `frame` must know that the mouse comes or goes: the window, its
+/// items, and the containers whose views can ask about it.
+fn tracking(frame: Rect, items: &[ItemLayout], hits: &[Hit]) -> Vec<Rect> {
+    let keyed = |h: &Hit| h.containers.first().filter(|(id, _)| id.own_key().is_some()).map(|c| c.1);
+    let mut out = vec![Rect::new(0.0, 0.0, frame.width, frame.height)];
+    out.extend(items.iter().map(|i| i.root.frame));
+    out.extend(hits.iter().rev().filter_map(keyed).map(|r| r.offset(-frame.x, -frame.y)));
+    out
 }
 
 pub fn build(model: &Model, bars: &[BarLayout], scales: &BTreeMap<u32, f64>) -> Vec<WindowScene> {
@@ -120,8 +182,7 @@ pub fn build(model: &Model, bars: &[BarLayout], scales: &BTreeMap<u32, f64>) -> 
             layers.push(Layer { key: format!("group:{}", g.name), frame: g.rect, ops });
         }
         layers.extend(b.items.iter().map(|i| item_layer(model, i)));
-        let mut tracking = vec![Rect::new(0.0, 0.0, b.frame.width, b.frame.height)];
-        tracking.extend(b.items.iter().map(|i| i.frame));
+        let bar_hits = hits(model, &b.items, b.frame);
         scenes.push(WindowScene {
             key: WindowKey::Bar { display: b.display },
             props: WindowProps {
@@ -133,16 +194,15 @@ pub fn build(model: &Model, bars: &[BarLayout], scales: &BTreeMap<u32, f64>) -> 
                 scale,
             },
             layers,
-            tracking,
-            hits: hits(&b.items, b.frame),
+            tracking: tracking(b.frame, &b.items, &bar_hits),
+            hits: bar_hits,
         });
 
         for p in &b.popups {
             let popup = &item_of(model, &p.host).popup;
             let mut layers = vec![background_layer("popup", p.frame, &popup.background)];
             layers.extend(p.items.iter().map(|i| item_layer(model, i)));
-            let mut tracking = vec![Rect::new(0.0, 0.0, p.frame.width, p.frame.height)];
-            tracking.extend(p.items.iter().map(|i| i.frame));
+            let popup_hits = hits(model, &p.items, p.frame);
             scenes.push(WindowScene {
                 key: WindowKey::Popup { display: b.display, host: p.host.clone() },
                 props: WindowProps {
@@ -154,8 +214,8 @@ pub fn build(model: &Model, bars: &[BarLayout], scales: &BTreeMap<u32, f64>) -> 
                     scale,
                 },
                 layers,
-                tracking,
-                hits: hits(&p.items, p.frame),
+                tracking: tracking(p.frame, &p.items, &popup_hits),
+                hits: popup_hits,
             });
         }
     }
@@ -211,10 +271,10 @@ mod tests {
     use super::*;
     use crate::layout::layout;
     use crate::model::Group;
-    use crate::style::{Edges, GroupStyle, Level, Position};
-    use crate::testutil::{FakePlatform, display, item};
+    use crate::style::{Edges, GroupStyle, Level, Position, WidgetStyle};
+    use crate::testutil::{FakePlatform, container, display, item, text_style};
     use crate::value::Color;
-    use crate::view::View;
+    use crate::view::Content;
 
     fn scenes(m: &Model) -> Vec<WindowScene> {
         let bars = layout(m, &[display(1, 1, 0.0)], &mut FakePlatform::new());
@@ -235,7 +295,7 @@ mod tests {
         m.bar.style.background.corner_radius = 100.0;
         m.add(item("a", Position::Left, &["i", "", "ab"])).unwrap();
         let v = view(&mut m);
-        v.content[0].style.background = solid();
+        text_style(&mut v.content[0]).background = solid();
         v.style.background = solid();
         v.style.margin = Edges { left: 10.0, right: 0.0 };
         m
@@ -263,7 +323,41 @@ mod tests {
         assert_eq!(item.ops.len(), 4);
         assert!(matches!(&item.ops[3], DrawOp::Text { origin, text, .. } if text == "ab" && origin.x == 10.0));
         assert_eq!(w.tracking, vec![Rect::new(0.0, 0.0, 1000.0, 30.0), Rect::new(10.0, 0.0, 30.0, 30.0)]);
-        assert_eq!(w.hits, vec![("a".to_owned(), Rect::new(10.0, 0.0, 30.0, 30.0))]);
+        let hit = Hit { widget: "a".into(), rect: Rect::new(10.0, 0.0, 30.0, 30.0), containers: vec![] };
+        assert_eq!(w.hits, [hit]);
+    }
+
+    #[test]
+    fn containers_draw_and_react_inside_their_widget() {
+        let mut m = base();
+        let mut outer = container(WidgetStyle { background: solid(), ..WidgetStyle::default() }, &["o"]);
+        outer.id = Id::default().child(Some(&"outer".to_owned()), 0);
+        let mut inner = container(WidgetStyle::default(), &["in"]);
+        inner.id = outer.id.child(None, 1);
+        let (outer_id, inner_id) = (outer.id.clone(), inner.id.clone());
+        outer.view.content.push(Content::Container(inner));
+        view(&mut m).content = vec![Content::Container(outer)];
+        // A second display, so global and local coordinates differ.
+        let bars = layout(&m, &[display(1, 1, 1000.0)], &mut FakePlatform::new());
+        let w = &build(&m, &bars, &BTreeMap::new())[0];
+        // Backgrounds of the widget and the container, then the texts.
+        let texts = |op: &DrawOp| if let DrawOp::Text { text, .. } = op { text.clone() } else { "rect".into() };
+        assert_eq!(w.layers[1].ops.iter().map(texts).collect::<Vec<_>>(), ["rect", "rect", "o", "in"]);
+
+        let widget = Rect::new(1010.0, 0.0, 30.0, 30.0);
+        let inner = (inner_id, Rect::new(1020.0, 0.0, 20.0, 30.0));
+        let outer = (outer_id, widget);
+        let hit = |containers: &[&(Id, Rect)]| {
+            let containers = containers.iter().map(|c| (*c).clone()).collect();
+            Hit { widget: "a".into(), rect: widget, containers }
+        };
+        assert_eq!(w.hits, [hit(&[&inner, &outer]), hit(&[&outer]), hit(&[])]);
+        assert_eq!(w.hits.iter().map(Hit::keys).collect::<Vec<_>>(), [vec!["outer"], vec!["outer"], vec![]]);
+        let over = |x: f64| w.hits.iter().position(|h| h.contains(Point::new(x, 5.0)));
+        assert_eq!([over(1025.0), over(1015.0), over(1050.0)], [Some(0), Some(1), None]);
+        // The container without a key can't be asked about, so the window doesn't track it.
+        let local = Rect::new(10.0, 0.0, 30.0, 30.0);
+        assert_eq!(w.tracking, [Rect::new(0.0, 0.0, 1000.0, 30.0), local, local]);
     }
 
     #[test]
@@ -279,7 +373,7 @@ mod tests {
         assert_eq!(p.props.blur_radius, 20.0);
         assert_eq!(p.props.frame, Rect::new(10.0, 30.0, 10.0, 30.0));
         assert_eq!(p.layers.iter().map(|l| l.key.as_str()).collect::<Vec<_>>(), ["popup", "item:child"]);
-        assert_eq!(p.hits[0].1, Rect::new(10.0, 30.0, 10.0, 30.0));
+        assert_eq!(p.hits[0].rect, Rect::new(10.0, 30.0, 10.0, 30.0));
         m.items[0].popup.topmost = false;
         assert_eq!(scenes(&m)[1].props.level, -19);
     }
@@ -308,7 +402,7 @@ mod tests {
         let mut m = base();
         let old = scenes(&m);
         // Changing only a colour redraws the item but keeps window props and tracking.
-        view(&mut m).content[2].style.color = Color(0xff00ff00);
+        text_style(&mut view(&mut m).content[2]).color = Color(0xff00ff00);
         let new = scenes(&m);
         let changes = diff(&old, &new);
         assert_eq!(changes.len(), 1);

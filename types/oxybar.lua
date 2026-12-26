@@ -68,6 +68,19 @@
 ---@field background? oxybar.Background
 ---@field transition? oxybar.Transition
 
+---A container moves with its widget's `transition`, so it has none of its own.
+---@class oxybar.ContainerStyle
+---@field width? oxybar.Size Padding included.
+---@field height? oxybar.Size As high as the container or widget around it by default.
+---@field align? oxybar.Align Where the content sits inside a fixed `width`.
+---@field gap? number Space between pieces of content.
+---@field padding? number|oxybar.Edges Inside the background.
+---@field margin? number|oxybar.Edges Outside the background, on top of the `gap` around it.
+---@field y_offset? number
+---@field font? string|oxybar.Font `"Family:Style:Size"`, where parts can be left out. Inherited by the content.
+---@field color? oxybar.Color Inherited by the content.
+---@field background? oxybar.Background
+
 ---@class oxybar.GroupStyle
 ---@field height? oxybar.Size As high as the group or bar around it by default.
 ---@field padding? number|oxybar.Edges Inside the background.
@@ -100,8 +113,8 @@
 ---@class oxybar.MouseEvent: oxybar.Event
 ---@field button "left"|"right"|"other"
 ---@field modifiers string Any of `shift`, `ctrl`, `alt` and `cmd`, separated by commas.
----@field x number From the widget's left edge.
----@field y number From the widget's top edge.
+---@field x number From the left edge of the widget or container handling it.
+---@field y number From its top edge.
 ---@field delta number How far it was scrolled.
 
 ---@class oxybar.SpaceEvent: oxybar.Event
@@ -133,13 +146,31 @@
 
 ---@class oxybar.Context
 ---@field hovered boolean Whether the mouse is over the widget.
+---@field is_hovered fun(key: string|number): boolean Whether the mouse is over the container with this key, or one inside it.
 ---@field selected? boolean Whether a display shows the widget's `space`. `nil` for widgets without one.
 
 ---What a widget shows: its content as positional values, and a style on top of the widget's own.
 ---`nil` and `false` are skipped, so `condition and oxybar.text(...)` works.
 ---@class oxybar.View
 ---@field style? oxybar.WidgetStyle
----@field [integer] string|number|oxybar.Text|false|nil
+---@field [integer] oxybar.Content
+
+---A string, a text, a container or a (nested) list of them.
+---@alias oxybar.Content string|number|oxybar.Text|oxybar.Container|oxybar.ContentList|false|nil
+
+---@class oxybar.ContentList
+---@field [integer] oxybar.Content
+
+---Like a widget's handlers: they get the widget's state and return its new one. `nil` keeps it.
+---@class oxybar.ContainerHandlers
+---@field mouse_clicked? fun(state: any, env: oxybar.MouseEvent): any
+---@field mouse_scrolled? fun(state: any, env: oxybar.MouseEvent): any
+
+---@class oxybar.ContainerSpec
+---@field key? string|number Unique in the widget. For `ctx.is_hovered`, and so transitions can follow containers that change places.
+---@field style? oxybar.ContainerStyle
+---@field on? oxybar.ContainerHandlers The innermost container that handles an event gets it, or else the widget.
+---@field [integer] oxybar.Content
 
 ---@class oxybar.WidgetSpec
 ---@field name string Unique on the bar.
@@ -185,6 +216,9 @@
 ---Made with `oxybar.text`.
 ---@class oxybar.Text
 
+---Made with `oxybar.container`.
+---@class oxybar.Container
+
 ---@class oxybar.Display
 ---@field id integer
 ---@field arrangement integer Place in the display arrangement, from 1.
@@ -222,6 +256,11 @@ function rb.group(group) end
 ---@param style? oxybar.TextStyle
 ---@return oxybar.Text
 function rb.text(text, style) end
+
+---A box in a widget's view, with its own layout and mouse events. It has no state of its own.
+---@param container oxybar.ContainerSpec
+---@return oxybar.Container
+function rb.container(container) end
 
 ---The widget with `f` changing what its view returns. `f` isn't called while the widget is hidden.
 ---@param widget oxybar.Widget

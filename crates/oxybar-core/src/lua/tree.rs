@@ -11,7 +11,7 @@
 use mlua::{AnyUserData, Function, Lua, Table, UserData, UserDataFields};
 
 use super::tasks::{self, Instance, TICK, Timer};
-use super::view::{Props, apply, entries, style_props, unknown_key};
+use super::view::{Props, apply, entries, function, handlers, style_props, unknown_key};
 use super::{Shared, flatten, from_lua, runtime};
 use crate::model::{self, Item};
 use crate::style::{Bar, BarStyle, DisplaySel, Font, GroupStyle, Position, WidgetStyle};
@@ -24,13 +24,6 @@ fn context(at: &str, e: mlua::Error) -> mlua::Error {
 
 fn prop_err(e: PropError) -> mlua::Error {
     runtime(e.to_string())
-}
-
-fn function(key: &str, value: &mlua::Value) -> mlua::Result<Function> {
-    match value {
-        mlua::Value::Function(f) => Ok(f.clone()),
-        other => Err(runtime(format!("'{key}' must be a function, got {}", other.type_name()))),
-    }
 }
 
 /// Keys that widgets had before `view`, and what to do instead.
@@ -86,20 +79,7 @@ impl Widget {
                     Ok(Value::Number(n)) if n > 0.0 => every = Some(n),
                     _ => return Err(runtime("'every' must be a positive number of seconds")),
                 },
-                "on" => {
-                    let mlua::Value::Table(t) = &value else {
-                        let got = value.type_name();
-                        return Err(runtime(format!("'on' must be a table of event handlers, got {got}")));
-                    };
-                    let (handlers, unnamed) = entries(t)?;
-                    if !unnamed.is_empty() {
-                        return Err(runtime("event names in 'on' must be strings"));
-                    }
-                    for (event, f) in handlers {
-                        let f = function(&format!("on.{event}"), &f)?;
-                        on.push((event, f));
-                    }
-                }
+                "on" => on = handlers(&value)?,
                 "style" => style = style_props(&key, &value, &mut WidgetStyle::default())?,
                 "space" => {
                     let value = from_lua(&value, &key)?;
@@ -399,9 +379,9 @@ mod tests {
             },
         }"#);
         let (a, b, c) = (view(&rt, "a"), view(&rt, "b"), view(&rt, "c"));
-        let colors = [&a, &b, &c].map(|v| v.content[0].style.color);
+        let colors = [&a, &b, &c].map(|v| v.content[0].text().style.color);
         assert_eq!(colors, [Color(0xff000001), Color(0xff000002), Color(0xff000001)]);
-        let fonts = [&a, &b, &c].map(|v| (v.content[0].style.font.family.clone(), v.content[0].style.font.size));
+        let fonts = [&a, &b, &c].map(|v| &v.content[0].text().style.font).map(|f| (f.family.clone(), f.size));
         assert_eq!(fonts, [20.0, 20.0, 14.0].map(|size| ("Menlo".to_owned(), size)));
         // Everything else is the box's own, also between groups.
         let own = |v: &View| WidgetStyle::inherit(&v.style.font, v.style.color);
@@ -433,7 +413,7 @@ mod tests {
         }"#);
         let a = view(&rt, "a");
         assert_eq!((a.style.y_offset, a.style.margin.left, a.style.gap), (1.0, 2.0, 3.0));
-        assert_eq!(a.content[0].style.color, Color(0xff000001));
+        assert_eq!(a.content[0].text().style.color, Color(0xff000001));
     }
 
     #[test]
@@ -456,7 +436,7 @@ mod tests {
         drop(world);
         rt.start();
         let clock = view(&rt, "clock").content;
-        assert_eq!(clock.iter().map(|t| t.string.as_str()).collect::<Vec<_>>(), ["1", "false"]);
+        assert_eq!(clock.iter().map(|t| t.text().string.as_str()).collect::<Vec<_>>(), ["1", "false"]);
     }
 
     #[test]
@@ -505,6 +485,7 @@ mod tests {
             ("rb.group { { a = 1 } }", "expected a widget, group or list, got a table with key 'a'"),
             ("rb.group { print }", "got function"),
             ("rb.group { rb.text('x') }", "expected a widget, group or list, got userdata"),
+            ("rb.group { rb.container {} }", "expected a widget, group or list, got userdata"),
             ("rb.bar { style = 1 }", "'style' must be a table, got integer"),
             ("rb.bar { nope = 1 }", "unknown property 'nope'"),
             ("rb.bar { nope = print }", "'nope': unsupported value of type function"),

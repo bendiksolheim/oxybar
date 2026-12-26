@@ -4,15 +4,30 @@ use crate::event::Waker;
 use crate::geometry::Rect;
 use crate::model::Item;
 use crate::platform::{Battery, Display, Platform, TextMetrics, WindowChange};
-use crate::style::{Font, Position, TextStyle};
+use crate::style::{Font, Position, TextStyle, WidgetStyle};
 use crate::value::Color;
-use crate::view::{Text, View};
+use crate::view::{Container, Content, Id, Text, View};
+
+fn texts(strings: &[&str]) -> Vec<Content> {
+    let style = TextStyle::inherit(&Font::default(), Color::WHITE);
+    strings.iter().map(|s| Content::Text(Text { string: (*s).into(), style: style.clone() })).collect()
+}
 
 /// An item showing plain texts.
-pub fn item(name: &str, position: Position, texts: &[&str]) -> Item {
-    let text = |s: &&str| Text { string: (*s).into(), style: TextStyle::inherit(&Font::default(), Color::WHITE) };
-    let view = View { content: texts.iter().map(text).collect(), ..View::default() };
+pub fn item(name: &str, position: Position, strings: &[&str]) -> Item {
+    let view = View { content: texts(strings), ..View::default() };
     Item { name: name.into(), position, view: Some(view), ..Item::default() }
+}
+
+/// A container with plain texts and no key.
+pub fn container(style: WidgetStyle, strings: &[&str]) -> Container {
+    Container { id: Id::default(), view: View { style, content: texts(strings) } }
+}
+
+/// The style of a piece of content that is a text.
+pub fn text_style(content: &mut Content) -> &mut TextStyle {
+    let Content::Text(text) = content else { panic!("expected a text") };
+    &mut text.style
 }
 
 /// Every character is 10px wide; ascent 10, descent 4.
