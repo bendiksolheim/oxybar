@@ -15,7 +15,7 @@ use crate::event::{Event, EventSender, MouseEvent, MouseKind, PlatformEvent, Wak
 use crate::geometry::Point;
 use crate::ipc::{Request, Response};
 use crate::layout::place;
-use crate::lua::{Program, Subscription};
+use crate::lua::{Command, Program, Subscription};
 use crate::platform::{Battery, Display, Platform};
 use crate::scene::{Hit, WindowScene, build, diff};
 use crate::style::Style;
@@ -29,6 +29,13 @@ pub const FRAME_INTERVAL: f64 = 1.0 / 60.0;
 pub const RELOAD_INTERVAL: f64 = 1.0;
 /// Runs `oxybar.exec` commands.
 const SHELL: &str = "/bin/sh";
+
+/// A command that is not done.
+struct Running {
+    command: Command,
+    /// A timer started it.
+    timed: bool,
+}
 
 pub struct App<P: Platform> {
     pub platform: P,
@@ -53,8 +60,8 @@ pub struct App<P: Platform> {
     battery: Option<Battery>,
     sender: EventSender,
     rx: Receiver<Event>,
-    /// The running commands by process id, and the messages to send when they are done.
-    waiting: HashMap<u64, (String, Option<Message>)>,
+    /// By process id.
+    waiting: HashMap<u64, Running>,
     next_process: u64,
     /// Runs commands. Tests replace it when a config's commands should do nothing.
     shell: &'static str,
@@ -141,6 +148,8 @@ impl<P: Platform> App<P> {
         self.animator = Animator::default();
         self.hovered.clear();
         self.waiting.clear();
+        // What is on screen until the next frame has messages the new program may not know.
+        self.scenes.iter_mut().for_each(|s| s.hits.clear());
         self.dispatch("started", &table([]));
         // These are otherwise only sent on changes.
         self.dispatch_space();
@@ -158,7 +167,7 @@ impl<P: Platform> App<P> {
             self.handle(event, now);
         }
         for message in self.timers.due(now) {
-            self.send(&message, &table([]));
+            self.handle_message(&message, &table([]), true);
         }
         self.check_config(now);
         self.render(now);
@@ -186,7 +195,7 @@ impl<P: Platform> App<P> {
                 let _ = reply.send(response);
             }
             Event::ProcessDone { id, status, stdout } => {
-                match self.waiting.remove(&id) {
+                match self.waiting.remove(&id).map(|r| (r.command.cmd, r.command.message)) {
                     Some((_, Some(message))) => {
                         let result = table([("output", Value::Str(stdout)), ("status", f64::from(status).into())]);
                         self.send(&message, &result);
@@ -201,21 +210,35 @@ impl<P: Platform> App<P> {
         }
     }
 
+    fn send(&mut self, message: &Message, event: &Value) {
+        self.handle_message(message, event, false);
+    }
+
     /// Lets the program handle a message, and starts the commands it asks for. Errors are logged,
     /// so one bad handler can't stop the bar.
-    fn send(&mut self, message: &Message, event: &Value) {
+    ///
+    /// If the message is from a timer (`timed`), commands that an earlier tick started and that are
+    /// still running are left out, or slow ones would pile up. Those from clicks and other events
+    /// always run: each click may count, and each event may mean there is something new to fetch.
+    fn handle_message(&mut self, message: &Message, event: &Value, timed: bool) {
         let program = self.program.as_mut().expect("only programs have messages");
         let commands = match program.update(message, event) {
             Ok(commands) => commands,
             Err(e) => return tracing::error!("lua error in the handler for '{}': {e}", message.name),
         };
         self.stale = true;
+        let earlier = self.next_process;
         for command in commands {
+            let is_same = |(id, r): (&u64, &Running)| *id < earlier && r.timed && r.command == command;
+            if timed && self.waiting.iter().any(is_same) {
+                tracing::debug!(cmd = command.cmd, "still running since an earlier tick");
+                continue;
+            }
             let id = self.next_process;
             self.next_process += 1;
             let timeout = Duration::from_secs_f64(command.timeout);
             crate::process::spawn(self.shell, id, &command.cmd, timeout, self.sender.clone());
-            self.waiting.insert(id, (command.cmd, command.message));
+            self.waiting.insert(id, Running { command, timed });
         }
     }
 
@@ -385,6 +408,10 @@ impl<P: Platform> App<P> {
             self.platform.apply(changes);
         }
         self.scenes = scenes;
+        // What the mouse is over may have new messages. What is gone keeps its last ones.
+        for hit in self.scenes.iter().flat_map(|s| &s.hits) {
+            self.hovered.iter_mut().filter(|h| h.id == hit.id).for_each(|h| h.clone_from(hit));
+        }
     }
 }
 
@@ -604,6 +631,28 @@ mod tests {
     }
 
     #[test]
+    fn slow_commands_from_timers_do_not_pile_up() {
+        let fields = "state = 0,
+            subscriptions = { rb.every(1, 'run'), rb.on('event', 'run') },
+            update = {
+                run = function(n) return n + 1, { rb.exec('sleep 2'), rb.exec('sleep 2') } end,
+            }";
+        let mut f = fixture("slow", &program(fields, "state"));
+        f.app.start(0.0);
+        f.app.pump(1.0);
+        assert_eq!((f.app.waiting.len(), texts(&f.app)), (2, vec!["1".to_owned()]));
+        // The handler runs again, but not its commands.
+        f.app.pump(2.0);
+        assert_eq!((f.app.waiting.len(), texts(&f.app)), (2, vec!["2".to_owned()]));
+        // Those from an event always run, and don't hold back the timer's.
+        trigger(&mut f.app, "event");
+        assert_eq!(f.app.waiting.len(), 4);
+        f.app.waiting.retain(|_, r| !r.timed);
+        f.app.pump(3.0);
+        assert_eq!(f.app.waiting.len(), 4);
+    }
+
+    #[test]
     fn failing_handlers_and_views_change_nothing() {
         let fields = "state = 1,
             subscriptions = { rb.on('bad', 'bad'), rb.on('hide', 'hide') },
@@ -673,6 +722,43 @@ mod tests {
         platform(&mut f.app, PlatformEvent::SpaceChanged);
         mouse(&mut f.app, MouseKind::Clicked, 10.0);
         assert_eq!(texts(&f.app).len(), 5);
+    }
+
+    #[test]
+    fn exit_messages_come_from_the_current_view() {
+        let fields = "state = 'out',
+            update = { enter = function() return 'in' end, exit = function(_, was) return 'was ' .. was end }";
+        let content = "rb.container {
+            on_enter = 'enter', on_exit = state == 'in' and { 'exit', state } or nil,
+            style = { width = 50, height = 'fill' }, state,
+        }";
+        let mut f = fixture("exit", &program(fields, content));
+        f.app.start(0.0);
+        mouse(&mut f.app, MouseKind::Entered, 10.0);
+        assert_eq!(texts(&f.app), ["in"]);
+        mouse(&mut f.app, MouseKind::Exited, 500.0);
+        assert_eq!(texts(&f.app), ["was in"]);
+    }
+
+    #[test]
+    fn old_messages_never_reach_a_reloaded_program() {
+        let config = |name: &str| {
+            let update = format!("state = 0, update = {{ {name} = function(n) return n + 1 end }}");
+            program(
+                &update,
+                &format!("rb.container {{ on_click = '{name}', style = {{ width = 50, height = 'fill' }}, state }}"),
+            )
+        };
+        let mut f = fixture("stale", &config("before"));
+        f.app.start(0.0);
+        std::fs::write(f.dir.join("init.lua"), config("after")).unwrap();
+        // Both are waiting when the loop wakes up.
+        let (reply, _rx) = mpsc::channel();
+        f.app.sender().send(Event::Ipc { request: Request::Reload, reply });
+        mouse(&mut f.app, MouseKind::Clicked, 10.0);
+        assert_eq!(texts(&f.app), ["0"]);
+        mouse(&mut f.app, MouseKind::Clicked, 10.0);
+        assert_eq!(texts(&f.app), ["1"]);
     }
 
     #[test]

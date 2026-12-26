@@ -1,4 +1,8 @@
--- The example bar in the proposed API. Nothing can run this yet.
+-- OxyBar example configuration.
+-- Copy this folder to ~/.config/oxybar/ (or run with --config path/to/init.lua).
+-- For completion and type checking there, replace .luarc.json with the one Homebrew installed:
+--   cp "$(brew --prefix oxybar)/share/oxybar/luarc.json" ~/.config/oxybar/.luarc.json
+-- The file is plain Lua. The bar reloads when any Lua file in this folder changes.
 --
 -- The program has one state. Subscriptions and clicks send messages, `update` turns a message into
 -- a new state, and `view` turns the state into what is on screen. Files in `views` only hold

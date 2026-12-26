@@ -92,6 +92,11 @@ fn to_lua(lua: &Lua, v: &Value) -> mlua::Result<mlua::Value> {
     })
 }
 
+/// A copy of one of our own values that Lua holds, if it is a `T`.
+fn userdata<T: UserData + Clone + 'static>(v: &mlua::Value) -> Option<T> {
+    v.as_userdata()?.borrow::<T>().ok().map(|t| t.clone())
+}
+
 /// Reads a message: a name, or `{ name, data }`. `place` names it in errors.
 fn message(v: &mlua::Value, place: &str) -> mlua::Result<Message> {
     let (name, data) = match v {
@@ -178,7 +183,7 @@ impl Definition {
         let mut subscriptions = Vec::new();
         let given: Option<Table> = t.get("subscriptions")?;
         for (i, s) in given.map_or(Ok(Vec::new()), |t| element::list(&t))? {
-            let s = s.as_userdata().and_then(|s| s.borrow::<Subscription>().ok().map(|s| s.clone()));
+            let s = userdata::<Subscription>(&s);
             let error = || runtime(format!("subscription {i} must come from oxybar.on or oxybar.every"));
             subscriptions.push(s.ok_or_else(error)?);
         }
@@ -252,7 +257,7 @@ impl Program {
             _ => vec![v],
         };
         let command = |v: mlua::Value| {
-            let command = v.as_userdata().and_then(|c| c.borrow::<Command>().ok().map(|c| c.clone()));
+            let command = userdata::<Command>(&v);
             let error = || runtime(format!("commands must come from oxybar.exec, got {}", v.type_name()));
             let command = command.ok_or_else(error)?;
             command.message.iter().try_for_each(|m| self.definition.check(m))?;

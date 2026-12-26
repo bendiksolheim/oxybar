@@ -179,7 +179,8 @@ function rb.text(text, style) end
 ---@return oxybar.Subscription
 function rb.on(event, message) end
 
----Sends a message repeatedly.
+---Sends a message repeatedly. A command that its handler returns is skipped while the same command
+---from an earlier time is still running.
 ---@param seconds number
 ---@param message oxybar.Message
 ---@return oxybar.Subscription
