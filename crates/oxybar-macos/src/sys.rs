@@ -9,7 +9,7 @@ use std::ptr::NonNull;
 
 use objc2::runtime::AnyObject;
 use objc2_core_foundation::{CFArray, CFDictionary, CFRunLoopSource, CFType, CGPoint, CGRect};
-use objc2_core_graphics::CGColorSpace;
+use objc2_core_graphics::{CGColorSpace, CGContext};
 use objc2_foundation::{NSArray, NSDictionary, NSString};
 
 pub type Cid = i32;
@@ -59,6 +59,8 @@ unsafe extern "C" {
     pub fn SLSOrderWindow(cid: Cid, wid: Wid, mode: i32, relative_to: Wid) -> CGError;
     pub fn SLSMoveWindow(cid: Cid, wid: Wid, point: *const CGPoint) -> CGError;
     pub fn SLSSetWindowShape(cid: Cid, wid: Wid, x: f32, y: f32, shape: RegionRef) -> CGError;
+    /// The caller owns the returned context, which draws in the window's own backing store.
+    pub fn SLWindowContextCreate(cid: Cid, wid: Wid, options: *const CFDictionary) -> *mut CGContext;
     pub fn SLSAddTrackingRect(cid: Cid, wid: Wid, rect: CGRect) -> CGError;
     pub fn SLSRemoveAllTrackingAreas(cid: Cid, wid: Wid) -> CGError;
     pub fn SLSWindowManagementBridgeSetDelegate(delegate: *mut c_void) -> CGError;

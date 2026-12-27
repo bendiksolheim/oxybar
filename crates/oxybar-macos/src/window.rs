@@ -7,6 +7,7 @@ use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::CGContext;
 use objc2_quartz_core::{CALayer, CATransaction};
 use oxybar_core::geometry::Rect;
 use oxybar_core::platform::{LayerChange, WindowProps};
@@ -29,6 +30,15 @@ fn region(size: CGSize) -> CFRetained<objc2_core_foundation::CFType> {
         CGSNewRegionWithRect(&rect, &mut out);
         CFRetained::from_raw(ptr::NonNull::new(out as *mut _).expect("CGSNewRegionWithRect"))
     }
+}
+
+/// Makes the window's own backing store, which is behind the layers, transparent. The WindowServer
+/// replaces it with an opaque white one when the window's shape changes.
+fn clear_backing(cid: Cid, wid: Wid, size: CGSize) {
+    let context = unsafe { ptr::NonNull::new(SLWindowContextCreate(cid, wid, ptr::null())) };
+    let Some(context) = context.map(|c| unsafe { CFRetained::from_raw(c) }) else { return };
+    CGContext::clear_rect(Some(&context), CGRect::new(CGPoint::ZERO, size));
+    CGContext::flush(Some(&context));
 }
 
 fn number_array(values: &[i64]) -> CFRetained<CFArray<CFNumber>> {
@@ -115,7 +125,10 @@ impl Window {
         let wid = self.wid;
         unsafe {
             let size = CGSize::new(props.frame.width.max(1.0), props.frame.height.max(1.0));
-            if old.as_ref().is_none_or(|o| o.frame.width != props.frame.width || o.frame.height != props.frame.height) {
+            let resized =
+                old.as_ref().is_none_or(|o| o.frame.width != props.frame.width || o.frame.height != props.frame.height);
+            let rescaled = old.as_ref().is_none_or(|o| o.scale != props.scale);
+            if resized {
                 SLSSetWindowShape(
                     cid,
                     wid,
@@ -126,6 +139,13 @@ impl Window {
                 SLSSetSurfaceBounds(cid, wid, self.sid, CGRect::new(CGPoint::ZERO, size));
                 self.root.setFrame(CGRect::new(CGPoint::ZERO, size));
             }
+            if rescaled {
+                SLSSetWindowResolution(cid, wid, props.scale);
+                SLSSetSurfaceResolution(cid, wid, self.sid, props.scale);
+            }
+            if resized || rescaled {
+                clear_backing(cid, wid, size);
+            }
             let origin = if props.visible { cg(props.frame).origin } else { NIRVANA };
             SLSMoveWindow(cid, wid, &origin);
             if old.as_ref().is_none_or(|o| o.level != props.level) {
@@ -133,10 +153,6 @@ impl Window {
             }
             if old.as_ref().is_none_or(|o| o.blur_radius != props.blur_radius) {
                 SLSSetWindowBackgroundBlurRadius(cid, wid, props.blur_radius.max(0.0) as u32);
-            }
-            if old.as_ref().is_none_or(|o| o.scale != props.scale) {
-                SLSSetWindowResolution(cid, wid, props.scale);
-                SLSSetSurfaceResolution(cid, wid, self.sid, props.scale);
             }
             if let (Some(space), true) = (sticky_space, old.as_ref().is_none_or(|o| !o.sticky) && props.sticky) {
                 SLSSpaceAddWindowsAndRemoveFromSpaces(cid, space, number_array(&[i64::from(wid)]).as_opaque(), 0x7);
