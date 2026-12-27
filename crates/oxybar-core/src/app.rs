@@ -917,6 +917,29 @@ mod example_configs {
     }
 
     #[test]
+    fn caffeine() {
+        let mut app = load("init.lua");
+        let mut icon_after = |name: &str, status: f64| {
+            app.send(&Message { name: name.into(), data: None }, &table([("status", status.into())]));
+            app.pump(0.0);
+            texts(&app).into_iter().map(|t| t.0).find(|t| ["☕", "💤"].contains(&t.as_str())).unwrap()
+        };
+        assert_eq!(icon_after("caffeine_checked", 1.0), "💤");
+        assert_eq!(icon_after("toggle_caffeine", 0.0), "☕");
+        assert_eq!(icon_after("toggle_caffeine", 0.0), "💤");
+        // It was still running after a reload.
+        assert_eq!(icon_after("caffeine_checked", 0.0), "☕");
+        // It stopped by itself.
+        assert_eq!(icon_after("caffeine_checked", 1.0), "💤");
+
+        app.waiting.clear();
+        app.send(&Message { name: "toggle_caffeine".into(), data: None }, &table([]));
+        let bar = std::process::id().to_string();
+        let started = app.waiting.values().next().unwrap().command.cmd.to_string();
+        assert_eq!(started, format!("caffeinate -d -w {bar} >/dev/null &"));
+    }
+
+    #[test]
     fn vertical() {
         let mut app = load("vertical.lua");
         let done = |output: &str| table([("status", 0.0.into()), ("output", output.into())]);

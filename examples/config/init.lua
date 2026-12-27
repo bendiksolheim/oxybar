@@ -12,6 +12,7 @@ local theme = require("theme")
 
 local battery = require("views.battery")
 local button = require("views.button")
+local caffeine = require("views.caffeine")
 local spaces = require("views.spaces")
 local weather = require("views.weather")
 
@@ -23,17 +24,20 @@ end
 ---@field time string
 ---@field front_app string
 ---@field focus boolean
+---@field awake boolean Whether caffeinate is running.
 ---@field battery oxybar.BatteryEvent? Missing on machines without a battery.
 ---@field weather string? Missing until it has been fetched.
 
 return rb.program {
   ---@type State
-  state = { time = now(), front_app = "", focus = false },
+  state = { time = now(), front_app = "", focus = false, awake = false },
 
   subscriptions = {
     rb.every(10, "tick"),
+    rb.every(10, "check_caffeine"),
     rb.every(600, "refresh_weather"),
     rb.on("started", "refresh_weather"),
+    rb.on("started", "check_caffeine"),
     rb.on("system_woke", "tick"),
     rb.on("battery_changed", "battery_changed"),
     rb.on("front_app_changed", "front_app_changed"),
@@ -64,6 +68,9 @@ return rb.program {
     go_to_space = spaces.go_to,
     refresh_weather = weather.refresh,
     weather_loaded = weather.loaded,
+    toggle_caffeine = caffeine.toggle,
+    check_caffeine = caffeine.check,
+    caffeine_checked = caffeine.checked,
   },
 
   ---@param state State
@@ -92,6 +99,7 @@ return rb.program {
         state.focus and rb.text("Focus", { color = theme.colors.accent }),
         state.weather,
         state.battery and battery(state.battery),
+        caffeine.view(state.awake),
         button { on_click = { "open", "Calendar" }, state.time },
       },
     }
