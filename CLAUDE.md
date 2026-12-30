@@ -46,7 +46,7 @@ A macOS menu bar replacement in Rust, modelled on SketchyBar (see `NOTES-bar-arc
 - A `transition` moves its container and everything inside that has none of its own. Things are matched by `key`, or else by position; `nil` and `false` keep their position.
 - The view reruns completely when the state or displays change, at most once per pump, and `scene::diff` finds what to draw. From message to draw ops took 0.12 ms for the example (December 2026), so there is no memoization.
 - Colours are CSS strings (`#rrggbb`, `#rrggbbaa`) or `0xAARRGGBB` numbers.
-- Events are `snake_case` in the past tense (`space_changed`, `battery_changed`), except `system_will_sleep`. `started`, `space_changed`, `front_app_changed` and `battery_changed` are sent once after the config has loaded.
+- Events are `snake_case` in the past tense (`space_changed`, `battery_changed`), except `system_will_sleep`. `started`, `space_changed`, `front_app_changed`, `battery_changed` and `volume_changed` are sent once after the config has loaded.
 - The state is lost on reload.
 - The CLI client is only for message passing and triggering events (`trigger`, `reload`, `exit`), over a Unix socket that carries one JSON line each way. It never changes the bar directly: outsiders `trigger` events, and the program decides what changes. (A `set` command existed and was removed for this reason; don't add it or anything like it back. A read-only `query` command was also removed: Lua handlers get the state directly.)
 - Animations come from the core's own tween engine: a `transition` moves a style from what is on screen to the new one, stepped at 60 Hz while active. Core Animation's own animations are disabled.

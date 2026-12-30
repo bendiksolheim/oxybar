@@ -77,6 +77,17 @@ unsafe extern "C-unwind" fn on_power_change(_user: *mut c_void) {
     post(PlatformEvent::PowerChanged);
 }
 
+/// CoreAudio calls this on a thread of its own.
+pub unsafe extern "C-unwind" fn on_volume_change(
+    _object: AudioObjectID,
+    _count: u32,
+    _addresses: *const AudioObjectPropertyAddress,
+    _user: *mut c_void,
+) -> OSStatus {
+    post(PlatformEvent::VolumeChanged);
+    0
+}
+
 fn observe(center: &NSNotificationCenter, name: Option<&NSString>, f: impl Fn(&NSNotification) + 'static) {
     let block = RcBlock::new(move |n: NonNull<NSNotification>| f(unsafe { n.as_ref() }));
     let token = unsafe {
@@ -116,6 +127,8 @@ pub fn install(sender: EventSender) {
             run_loop.add_source(Some(&CFRetained::from_raw(source)), kCFRunLoopCommonModes);
         }
     }
+
+    crate::volume::listen();
 
     let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
     unsafe {

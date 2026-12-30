@@ -4,12 +4,13 @@ use std::collections::HashMap;
 
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::MainThreadMarker;
-use oxybar_core::platform::{Battery, Display, Platform, TextMetrics, WindowChange};
+use oxybar_core::platform::{Battery, Display, Platform, TextMetrics, Volume, WindowChange};
 use oxybar_core::style::Font;
 use oxybar_core::tree::Id;
 
 use crate::draw::{self, Fonts};
 use crate::sys::*;
+use crate::volume::Output;
 use crate::window::{self, Window};
 
 pub struct MacPlatform {
@@ -18,6 +19,7 @@ pub struct MacPlatform {
     sticky_space: Option<u64>,
     windows: HashMap<Id, Window>,
     fonts: Fonts,
+    output: Output,
 }
 
 impl MacPlatform {
@@ -26,7 +28,14 @@ impl MacPlatform {
         if cid == 0 {
             return Err("cannot connect to the WindowServer (is this a GUI session?)".into());
         }
-        Ok(MacPlatform { cid, mtm, sticky_space: None, windows: HashMap::new(), fonts: Fonts::default() })
+        Ok(MacPlatform {
+            cid,
+            mtm,
+            sticky_space: None,
+            windows: HashMap::new(),
+            fonts: Fonts::default(),
+            output: Output::default(),
+        })
     }
 
     pub fn close_all(&mut self) {
@@ -48,6 +57,10 @@ impl Platform for MacPlatform {
 
     fn battery(&mut self) -> Option<Battery> {
         crate::battery::query()
+    }
+
+    fn volume(&mut self) -> Option<Volume> {
+        self.output.query()
     }
 
     fn measure_text(&mut self, text: &str, font: &Font) -> TextMetrics {

@@ -60,6 +60,8 @@ pub enum PlatformEvent {
     FrontAppChanged(String),
     /// Something about the power sources changed, maybe not the battery.
     PowerChanged,
+    /// The volume, mute or default output device may have changed.
+    VolumeChanged,
     SystemWillSleep,
     SystemWoke,
     MenuBarChanged,

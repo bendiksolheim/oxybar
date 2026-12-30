@@ -9,6 +9,7 @@ mod draw;
 mod events;
 mod platform;
 mod run;
+mod volume;
 mod window;
 
 pub mod sys;

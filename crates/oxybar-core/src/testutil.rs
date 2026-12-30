@@ -2,7 +2,7 @@
 
 use crate::event::Waker;
 use crate::geometry::Rect;
-use crate::platform::{Battery, Display, Platform, TextMetrics, WindowChange};
+use crate::platform::{Battery, Display, Platform, TextMetrics, Volume, WindowChange};
 use crate::style::{Font, Style};
 use crate::tree::{Content, Handlers, Id, Node, Step};
 
@@ -57,6 +57,7 @@ pub struct FakePlatform {
     pub applied: Vec<Vec<WindowChange>>,
     pub front_app: Option<String>,
     pub battery: Option<Battery>,
+    pub volume: Option<Volume>,
 }
 
 impl FakePlatform {
@@ -78,6 +79,9 @@ impl Platform for FakePlatform {
     }
     fn battery(&mut self) -> Option<Battery> {
         self.battery
+    }
+    fn volume(&mut self) -> Option<Volume> {
+        self.volume.clone()
     }
     fn measure_text(&mut self, text: &str, _font: &Font) -> TextMetrics {
         metrics(text)

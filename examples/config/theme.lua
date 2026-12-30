@@ -7,6 +7,7 @@ return {
     hover = 0xff45475a,
     accent = 0xff89b4fa,
     text = 0xffcdd6f4,
+    muted = 0xff7f849c,
     dark_text = 0xff1e1e2e,
     warning = 0xfffab387,
     danger = 0xfff38ba8,

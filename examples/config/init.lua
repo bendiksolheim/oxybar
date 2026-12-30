@@ -14,6 +14,7 @@ local battery = require("views.battery")
 local button = require("views.button")
 local caffeine = require("views.caffeine")
 local spaces = require("views.spaces")
+local volume = require("views.volume")
 local weather = require("views.weather")
 
 local function now()
@@ -26,6 +27,7 @@ end
 ---@field focus boolean
 ---@field awake boolean Whether caffeinate is running.
 ---@field battery oxybar.BatteryEvent? Missing on machines without a battery.
+---@field volume oxybar.VolumeEvent? Missing without an output device.
 ---@field weather string? Missing until it has been fetched.
 
 return rb.program {
@@ -40,6 +42,7 @@ return rb.program {
     rb.on("started", "check_caffeine"),
     rb.on("system_woke", "tick"),
     rb.on("battery_changed", "battery_changed"),
+    rb.on("volume_changed", "volume_changed"),
     rb.on("front_app_changed", "front_app_changed"),
     -- Sent by other tools: oxybar trigger focus_mode STATE=on
     rb.on("focus_mode", "focus_changed"),
@@ -54,6 +57,10 @@ return rb.program {
       state.battery = event
       return state
     end,
+    volume_changed = function(state, event)
+      state.volume = event
+      return state
+    end,
     front_app_changed = function(state, event)
       state.front_app = event.app
       return state
@@ -64,6 +71,9 @@ return rb.program {
     end,
     open = function(state, app)
       return state, rb.exec({ "open", "-a", app })
+    end,
+    open_sound_settings = function(state)
+      return state, rb.exec({ "open", "x-apple.systempreferences:com.apple.Sound-Settings.extension" })
     end,
     go_to_space = spaces.go_to,
     refresh_weather = weather.refresh,
@@ -99,6 +109,7 @@ return rb.program {
         state.focus and rb.text("Focus", { color = theme.colors.accent }),
         state.weather,
         state.battery and battery(state.battery),
+        state.volume and volume(state.volume),
         caffeine.view(state.awake),
         button { on_click = { "open", "Calendar" }, state.time },
       },

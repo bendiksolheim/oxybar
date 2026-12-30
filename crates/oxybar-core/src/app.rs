@@ -60,6 +60,8 @@ pub struct App<P: Platform> {
     timers: Timers<Message>,
     /// What the program was last told about.
     battery: Option<Battery>,
+    /// The data of the last `volume_changed`.
+    volume: Option<Value>,
     sender: EventSender,
     rx: Receiver<Event>,
     /// By process id.
@@ -88,6 +90,7 @@ impl<P: Platform> App<P> {
             hovered: Vec::new(),
             timers: Timers::default(),
             battery: None,
+            volume: None,
             sender: EventSender::new(tx, waker),
             rx,
             waiting: HashMap::new(),
@@ -157,6 +160,8 @@ impl<P: Platform> App<P> {
         self.dispatch_space();
         self.battery = self.platform.battery();
         self.dispatch_battery();
+        self.volume = None;
+        self.refresh_volume();
         if let Some(app) = self.platform.front_app() {
             self.platform_event(PlatformEvent::FrontAppChanged(app));
         }
@@ -284,6 +289,7 @@ impl<P: Platform> App<P> {
                     self.dispatch_battery();
                 }
             }
+            E::VolumeChanged => self.refresh_volume(),
             E::SystemWillSleep => self.dispatch("system_will_sleep", &table([])),
             E::SystemWoke => self.dispatch("system_woke", &table([])),
             // A distributed notification is an event under its own name.
@@ -315,6 +321,22 @@ impl<P: Platform> App<P> {
             ("plugged_in", battery.plugged_in.into()),
         ]);
         self.dispatch("battery_changed", &data);
+    }
+
+    /// Sends the volume if it differs from what was last sent. The platform also reports changes too
+    /// small to show. Nothing is sent without an output device.
+    fn refresh_volume(&mut self) {
+        let data = self.platform.volume().map(|volume| {
+            table([
+                ("percent", volume.percent().map_or(Value::Nil, Value::from)),
+                ("muted", volume.muted.into()),
+                ("device", Value::Str(volume.device)),
+            ])
+        });
+        if data != self.volume {
+            self.volume = data.clone();
+            data.iter().for_each(|data| self.dispatch("volume_changed", data));
+        }
     }
 
     /// The containers at a global point, from the inside out.
@@ -432,7 +454,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use crate::event::MouseButton;
-    use crate::platform::{DrawOp, LayerChange, WindowChange};
+    use crate::platform::{DrawOp, LayerChange, Volume, WindowChange};
     use crate::testutil::{FakePlatform, display, logs, waker};
     use crate::value::Color;
 
@@ -599,6 +621,40 @@ mod tests {
                 "battery_changed charging=true percent=100 plugged_in=true",
             ]
         );
+    }
+
+    #[test]
+    fn volume_is_sent_when_it_changes() {
+        let mut f = fixture("volume", &recorder("rb.on('volume_changed', { 'got', 'volume' })"));
+        let speakers = Volume { device: "Speakers".into(), level: Some(0.25), muted: false };
+        let monitor = Volume { device: "Monitor".into(), level: None, muted: false };
+        f.app.platform.volume = Some(speakers.clone());
+        f.app.start(0.0);
+        for volume in [
+            Some(speakers.clone()),
+            // Still 25 %.
+            Some(Volume { level: Some(0.251), ..speakers.clone() }),
+            Some(Volume { level: Some(0.3), ..speakers.clone() }),
+            Some(Volume { muted: true, ..speakers }),
+            Some(monitor.clone()),
+            None,
+            Some(monitor),
+        ] {
+            f.app.platform.volume = volume;
+            platform(&mut f.app, PlatformEvent::VolumeChanged);
+        }
+        let sent = [
+            "volume device=Speakers muted=false percent=25",
+            "volume device=Speakers muted=false percent=30",
+            "volume device=Speakers muted=true percent=25",
+            "volume device=Monitor muted=false",
+            "volume device=Monitor muted=false",
+        ];
+        assert_eq!(texts(&f.app), sent);
+        // A new program hasn't been told anything.
+        f.app.reload(0.0).unwrap();
+        f.app.pump(0.0);
+        assert_eq!(texts(&f.app), sent[4..]);
     }
 
     #[test]
@@ -869,7 +925,7 @@ mod tests {
 #[cfg(test)]
 mod example_configs {
     use super::*;
-    use crate::platform::DrawOp;
+    use crate::platform::{DrawOp, Volume};
     use crate::testutil::{FakePlatform, waker};
 
     fn app(file: &str) -> App<FakePlatform> {
@@ -878,6 +934,7 @@ mod example_configs {
         app.platform.displays[0].notch_width = 200.0;
         app.platform.front_app = Some("Finder".into());
         app.platform.battery = Some(Battery { capacity: 87.0, max_capacity: 100.0, charging: true, plugged_in: true });
+        app.platform.volume = Some(Volume { device: "Speakers".into(), level: Some(0.25), muted: false });
         app
     }
 
@@ -914,6 +971,21 @@ mod example_configs {
         );
         app.pump(0.0);
         assert!(texts(&app).iter().any(|t| t.0 == "+3°C"));
+    }
+
+    #[test]
+    fn volume() {
+        let mut app = load("init.lua");
+        let mut shown = |level, muted| {
+            app.platform.volume = Some(Volume { device: "Speakers".into(), level, muted });
+            app.platform_event(PlatformEvent::VolumeChanged);
+            app.pump(0.0);
+            let names: Vec<String> = texts(&app).into_iter().map(|t| t.0).collect();
+            names[9..names.len() - 2].join(" ")
+        };
+        assert_eq!(shown(Some(0.25), false), "🔊 25%");
+        assert_eq!(shown(Some(0.25), true), "🔇 25%");
+        assert_eq!(shown(None, false), "🔊");
     }
 
     #[test]

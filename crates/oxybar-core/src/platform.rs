@@ -45,6 +45,23 @@ impl Battery {
     }
 }
 
+/// The volume of the default output device.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Volume {
+    /// The device's name.
+    pub device: String,
+    /// From 0 to 1, or `None` if the device has no volume control.
+    pub level: Option<f32>,
+    pub muted: bool,
+}
+
+impl Volume {
+    /// The level as a whole number.
+    pub fn percent(&self) -> Option<f64> {
+        self.level.map(|level| (100.0 * f64::from(level)).round())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct TextMetrics {
     pub width: f64,
@@ -108,6 +125,8 @@ pub trait Platform {
     fn front_app(&mut self) -> Option<String>;
     /// The built-in battery, if there is one.
     fn battery(&mut self) -> Option<Battery>;
+    /// The volume, if there is an output device.
+    fn volume(&mut self) -> Option<Volume>;
     fn measure_text(&mut self, text: &str, font: &Font) -> TextMetrics;
     /// Applies one batch of changes atomically.
     fn apply(&mut self, changes: Vec<WindowChange>);

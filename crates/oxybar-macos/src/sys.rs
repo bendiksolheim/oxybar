@@ -168,6 +168,59 @@ unsafe extern "C-unwind" {
     ) -> Option<NonNull<CFRunLoopSource>>;
 }
 
+pub type AudioObjectID = u32;
+pub type AudioObjectPropertyListenerProc = unsafe extern "C-unwind" fn(
+    object: AudioObjectID,
+    count: u32,
+    addresses: *const AudioObjectPropertyAddress,
+    user: *mut c_void,
+) -> OSStatus;
+
+#[repr(C)]
+pub struct AudioObjectPropertyAddress {
+    pub selector: u32,
+    pub scope: u32,
+    pub element: u32,
+}
+
+pub const kAudioObjectSystemObject: AudioObjectID = 1;
+pub const kAudioObjectPropertyElementMain: u32 = 0;
+pub const kAudioObjectPropertyScopeGlobal: u32 = u32::from_be_bytes(*b"glob");
+pub const kAudioObjectPropertyScopeOutput: u32 = u32::from_be_bytes(*b"outp");
+pub const kAudioObjectPropertyName: u32 = u32::from_be_bytes(*b"lnam");
+pub const kAudioHardwarePropertyDefaultOutputDevice: u32 = u32::from_be_bytes(*b"dOut");
+pub const kAudioDevicePropertyMute: u32 = u32::from_be_bytes(*b"mute");
+/// What the volume keys change, also on devices with one volume per channel. From AudioToolbox.
+pub const kAudioHardwareServiceDeviceProperty_VirtualMainVolume: u32 = u32::from_be_bytes(*b"vmvc");
+
+// Implements the virtual volume.
+#[link(name = "AudioToolbox", kind = "framework")]
+unsafe extern "C" {}
+
+#[link(name = "CoreAudio", kind = "framework")]
+unsafe extern "C-unwind" {
+    pub fn AudioObjectGetPropertyData(
+        object: AudioObjectID,
+        address: *const AudioObjectPropertyAddress,
+        qualifier_size: u32,
+        qualifier: *const c_void,
+        size: *mut u32,
+        data: *mut c_void,
+    ) -> OSStatus;
+    pub fn AudioObjectAddPropertyListener(
+        object: AudioObjectID,
+        address: *const AudioObjectPropertyAddress,
+        listener: AudioObjectPropertyListenerProc,
+        user: *mut c_void,
+    ) -> OSStatus;
+    pub fn AudioObjectRemovePropertyListener(
+        object: AudioObjectID,
+        address: *const AudioObjectPropertyAddress,
+        listener: AudioObjectPropertyListenerProc,
+        user: *mut c_void,
+    ) -> OSStatus;
+}
+
 #[link(name = "ColorSync", kind = "framework")]
 unsafe extern "C" {
     pub fn CGDisplayCreateUUIDFromDisplayID(did: u32) -> *const c_void;

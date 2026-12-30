@@ -116,6 +116,11 @@
 ---@field charging boolean
 ---@field plugged_in boolean
 
+---@class oxybar.VolumeEvent
+---@field percent number? Missing if the device has no volume control, as with many monitors.
+---@field muted boolean
+---@field device string The name of the output device.
+
 ---What a command's message comes with.
 ---@class oxybar.Result
 ---@field output string
@@ -172,9 +177,9 @@ function rb.text(text, style) end
 ---Sends a message when an event happens. Any name works: `oxybar trigger` sends events, and
 ---distributed notifications arrive under their own name.
 ---
----`started`, `space_changed`, `front_app_changed` and `battery_changed` are sent once when the bar
----starts. Without a battery, `battery_changed` never is.
----@param event "started"|"space_changed"|"front_app_changed"|"battery_changed"|"displays_changed"|"system_will_sleep"|"system_woke"|string
+---`started`, `space_changed`, `front_app_changed`, `battery_changed` and `volume_changed` are sent
+---once when the bar starts. Without a battery, `battery_changed` never is.
+---@param event "started"|"space_changed"|"front_app_changed"|"battery_changed"|"volume_changed"|"displays_changed"|"system_will_sleep"|"system_woke"|string
 ---@param message oxybar.Message
 ---@return oxybar.Subscription
 function rb.on(event, message) end
