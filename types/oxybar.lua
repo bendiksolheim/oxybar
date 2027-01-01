@@ -75,6 +75,18 @@
 ---@field blur_radius? number Blurs what is behind the window.
 ---@field show_in_fullscreen? boolean `false` by default.
 
+---Makes a container a window of its own that belongs to the container around it, for more about it
+---than fits in the bar. It opens away from the screen edge that the bar is at, centred on the
+---container as far as the screen allows. In a panel it opens beyond that panel. Its `margin` is the
+---distance to the window it opens from and to the edges of the screen.
+---
+---It is open when the view returns it. The mouse is over the container around it while it is over
+---the panel or on the way there, so one `on_enter` and `on_exit` on that container can open and close
+---it. Clicks and scrolling in the panel never reach that container.
+---@class oxybar.Panel
+---@field blur_radius? number Blurs what is behind the panel.
+---@field transition? oxybar.Transition How it fades and slides in and out. Without a duration it opens and closes immediately.
+
 ---The name of a handler in `update`, or `{ name, data }`. The handler gets the state, then the
 ---message's own data if it has any, then the event.
 ---@alias oxybar.Message string|[string, any]
@@ -88,6 +100,7 @@
 ---@class oxybar.Container
 ---@field key? string|number Unique in the container around it. Lets transitions follow containers that change places.
 ---@field window? oxybar.Window Needed on the containers that `view` returns, and not allowed on others.
+---@field panel? oxybar.Panel Not on the containers that `view` returns.
 ---@field style? oxybar.ContainerStyle
 ---@field on_click? oxybar.Message With an `oxybar.MouseEvent`. Only the innermost container that has one sends it.
 ---@field on_scroll? oxybar.Message With an `oxybar.MouseEvent`. Only the innermost container that has one sends it.

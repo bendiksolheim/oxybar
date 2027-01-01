@@ -11,6 +11,7 @@ pub mod ipc;
 pub mod layout;
 pub mod logging;
 pub mod lua;
+pub mod panels;
 pub mod platform;
 pub mod process;
 pub mod scene;

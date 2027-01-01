@@ -302,6 +302,16 @@ pub enum Edge {
     Left,
     Right,
 }
+impl Edge {
+    pub fn opposite(self) -> Edge {
+        match self {
+            Edge::Top => Edge::Bottom,
+            Edge::Bottom => Edge::Top,
+            Edge::Left => Edge::Right,
+            Edge::Right => Edge::Left,
+        }
+    }
+}
 string_enum!(Edge { Top = "top", Bottom = "bottom", Left = "left", Right = "right" });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -351,6 +361,16 @@ impl Default for Window {
         }
     }
 }
+
+/// The settings of a container that is a window of its own, next to the window it is in.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Panel {
+    /// Blurs what is behind the panel.
+    pub blur_radius: f64,
+    /// How it opens and closes.
+    pub transition: Transition,
+}
+props!(Panel { blur_radius, transition });
 
 #[cfg(test)]
 mod tests {

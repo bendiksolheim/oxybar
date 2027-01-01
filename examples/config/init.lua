@@ -27,13 +27,13 @@ end
 ---@field focus boolean
 ---@field awake boolean Whether caffeinate is running.
 ---@field battery oxybar.BatteryEvent? Missing on machines without a battery.
----@field volume oxybar.VolumeEvent? Missing without an output device.
+---@field volume VolumeState
 ---@field audio_apps string[] The apps that are outputting sound.
 ---@field weather string? Missing until it has been fetched.
 
 return rb.program {
   ---@type State
-  state = { time = now(), front_app = "", focus = false, awake = false, audio_apps = {} },
+  state = { time = now(), front_app = "", focus = false, awake = false, volume = {}, audio_apps = {} },
 
   subscriptions = {
     rb.every(10, "tick"),
@@ -59,10 +59,10 @@ return rb.program {
       state.battery = event
       return state
     end,
-    volume_changed = function(state, event)
-      state.volume = event
-      return state
-    end,
+    volume_changed = volume.changed,
+    open_volume_panel = volume.open_panel,
+    close_volume_panel = volume.close_panel,
+    set_volume = volume.set,
     audio_apps_changed = function(state, event)
       state.audio_apps = event.apps
       return state
@@ -119,7 +119,7 @@ return rb.program {
           table.concat(state.audio_apps, ", "),
           { max_width = 120, color = theme.colors.muted }
         ),
-        state.volume and volume(state.volume),
+        volume.view(state.volume, state.audio_apps, display),
         caffeine.view(state.awake),
         button { on_click = { "open", "Calendar" }, state.time },
       },

@@ -2,9 +2,10 @@
 //! previous frame so the platform only redraws what changed.
 
 use crate::geometry::{Point, Rect};
-use crate::layout::Placed;
+use crate::layout::{Placed, TextMeasurer, place_panel};
+use crate::panels::Opening;
 use crate::platform::{Display, DrawOp, LayerChange, WindowChange, WindowProps};
-use crate::style::{Background, Window};
+use crate::style::{Background, Edge, Level, Window};
 use crate::tree::{Content, Handlers, Id};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -24,6 +25,8 @@ pub struct WindowScene {
     pub tracking: Vec<Rect>,
     /// The containers, top-most first.
     pub hits: Vec<Hit>,
+    /// For panels.
+    pub panel: Option<Opening>,
 }
 
 /// A container the mouse can be over.
@@ -32,6 +35,8 @@ pub struct Hit {
     pub id: Id,
     /// Global.
     pub rect: Rect,
+    /// The corner of the container, which the mouse position in events is relative to.
+    pub origin: Point,
     pub on: Handlers,
 }
 
@@ -39,7 +44,10 @@ impl WindowScene {
     /// The container at a global point and those around it, from the inside out.
     pub fn hits_at(&self, p: Point) -> Vec<&Hit> {
         let Some(inner) = self.hits.iter().find(|h| h.rect.contains(p)) else { return Vec::new() };
-        self.hits.iter().filter(|h| inner.id.is_within(&h.id)).collect()
+        let mut hits: Vec<&Hit> = self.hits.iter().filter(|h| inner.id.is_within(&h.id)).collect();
+        // The way to a panel is behind the container that the panel belongs to.
+        hits.sort_by_key(|h| std::cmp::Reverse(h.id.steps.len()));
+        hits
     }
 }
 
@@ -105,7 +113,12 @@ fn visit(p: &Placed, scene: &mut WindowScene) {
     let window = scene.props.frame;
     scene.layers.extend(layer(p, window));
     if let Content::Children(_) = p.node.content {
-        scene.hits.push(Hit { id: p.node.id.clone(), rect: p.rect, on: p.node.on.clone() });
+        scene.hits.push(Hit {
+            id: p.node.id.clone(),
+            rect: p.rect,
+            origin: Point::new(p.rect.x, p.rect.y),
+            on: p.node.on.clone(),
+        });
     }
     if p.node.tracked {
         scene.tracking.push(p.rect.offset(-window.x, -window.y));
@@ -113,26 +126,88 @@ fn visit(p: &Placed, scene: &mut WindowScene) {
     p.children.iter().for_each(|child| visit(child, scene));
 }
 
-pub fn build(root: &Placed, window: &Window, d: &Display) -> WindowScene {
-    let frame = snap(root.rect);
+fn window_scene(root: &Placed, props: WindowProps) -> WindowScene {
+    let frame = props.frame;
     let mut scene = WindowScene {
         key: root.node.id.clone(),
-        props: WindowProps {
-            frame,
-            level: window.level.window_level(),
-            blur_radius: window.blur_radius,
-            visible: !d.fullscreen || window.show_in_fullscreen,
-            sticky: window.sticky,
-            scale: d.scale,
-        },
+        props,
         layers: Vec::new(),
         // The window itself, to know when the mouse leaves it.
         tracking: vec![Rect::new(0.0, 0.0, frame.width, frame.height)],
         hits: Vec::new(),
+        panel: None,
     };
     visit(root, &mut scene);
     scene.hits.reverse();
     scene
+}
+
+/// What is next to a rect on the side away from `edge`, until the coordinate `to`.
+fn beside(r: Rect, edge: Edge, to: f64) -> Rect {
+    match edge {
+        Edge::Top => Rect::new(r.x, r.max_y(), r.width, (to - r.max_y()).max(0.0)),
+        Edge::Bottom => Rect::new(r.x, to, r.width, (r.y - to).max(0.0)),
+        Edge::Left => Rect::new(r.max_x(), r.y, (to - r.max_x()).max(0.0), r.height),
+        Edge::Right => Rect::new(to, r.y, (r.x - to).max(0.0), r.height),
+    }
+}
+
+/// Adds the panels in `p`, which is in the window `scenes[window]`, as windows of their own.
+fn add_panels(
+    p: &Placed,
+    window: usize,
+    edge: Edge,
+    d: &Display,
+    m: &mut dyn TextMeasurer,
+    scenes: &mut Vec<WindowScene>,
+) {
+    for node in p.node.children() {
+        let Some(panel) = &node.panel else { continue };
+        let around = scenes[window].props.clone();
+        let placed = place_panel(node, p.rect, around.frame, edge, d, m);
+        let border = match edge {
+            Edge::Top => around.frame.max_y(),
+            Edge::Bottom => around.frame.y,
+            Edge::Left => around.frame.max_x(),
+            Edge::Right => around.frame.x,
+        };
+        // The mouse can go from the container to the panel without leaving them. Outside the window,
+        // the gap is a part of the panel's own window.
+        let frame = snap(placed.rect.union(&beside(placed.rect, edge.opposite(), border)));
+        let props =
+            WindowProps { frame, level: Level::Above.window_level(), blur_radius: panel.blur_radius, ..around.clone() };
+        let mut scene = window_scene(&placed, props);
+        scene.panel = Some(Opening { transition: panel.transition.clone(), edge });
+        let hit = scene.hits.last_mut().expect("a panel is a container");
+        hit.rect = frame;
+        // Inside the window, what is between the container and the border counts as the panel, unless
+        // something else is there.
+        let way = beside(p.rect, edge, border);
+        let hit = Hit { rect: way, ..hit.clone() };
+        let hits = &mut scenes[window].hits;
+        let behind = hits.iter().position(|h| h.id != p.node.id && p.node.id.is_within(&h.id));
+        hits.insert(behind.unwrap_or(hits.len()), hit);
+        scenes[window].tracking.push(way.offset(-around.frame.x, -around.frame.y));
+        scenes.push(scene);
+        add_panels(&placed, scenes.len() - 1, edge, d, m, scenes);
+    }
+    p.children.iter().for_each(|c| add_panels(c, window, edge, d, m, scenes));
+}
+
+/// A window, followed by the panels in it.
+pub fn build(root: &Placed, window: &Window, d: &Display, m: &mut dyn TextMeasurer) -> Vec<WindowScene> {
+    let props = WindowProps {
+        frame: snap(root.rect),
+        level: window.level.window_level(),
+        blur_radius: window.blur_radius,
+        alpha: 1.0,
+        visible: !d.fullscreen || window.show_in_fullscreen,
+        sticky: window.sticky,
+        scale: d.scale,
+    };
+    let mut scenes = vec![window_scene(root, props)];
+    add_panels(root, 0, window.edge, d, m, &mut scenes);
+    scenes
 }
 
 /// Computes the changes that turn `old` into `new`.
@@ -183,14 +258,14 @@ pub fn diff(old: &[WindowScene], new: &[WindowScene]) -> Vec<WindowChange> {
 mod tests {
     use super::*;
     use crate::layout::place;
-    use crate::style::{Edges, Length, Level, Style};
+    use crate::style::{Direction, Edges, Length, Panel, Style};
     use crate::testutil::{FakePlatform, container, display, text};
     use crate::tree::Node;
     use crate::value::Color;
 
     fn scene(root: &Node, window: &Window) -> Vec<WindowScene> {
         let d = display(1, 1, 1000.0);
-        vec![build(&place(root, window, &d, &mut FakePlatform::new()), window, &d)]
+        build(&place(root, window, &d, &mut FakePlatform::new()), window, &d, &mut FakePlatform::new())
     }
 
     fn solid() -> Background {
@@ -281,5 +356,74 @@ mod tests {
         let changes = diff(&moved, &scene(&bar(20.0, Color(0xff00ff00)), &above));
         let WindowChange::Update { props, layers, .. } = &changes[0] else { panic!() };
         assert!(props.is_some() && layers.is_empty());
+    }
+
+    /// A window at `edge` with two boxes, of which the first has a panel. Returns both windows.
+    fn with_panel(edge: Edge, direction: Direction) -> Vec<WindowScene> {
+        let sized = |width, height| Style {
+            width: Length::Points(width),
+            height: Length::Points(height),
+            margin: Edges { left: 5.0, right: 5.0, top: 5.0, bottom: 5.0 },
+            ..Style::default()
+        };
+        let mut panel = container(sized(60.0, 50.0), vec![]);
+        panel.panel = Some(Panel { blur_radius: 3.0, ..Panel::default() });
+        let boxes = vec![container(sized(20.0, 20.0), vec![panel]), container(sized(20.0, 20.0), vec![])];
+        scene(&container(Style { direction, ..Style::default() }, boxes), &Window { edge, ..Window::default() })
+    }
+
+    #[test]
+    fn panels_open_away_from_the_edge() {
+        for (edge, direction, window, panel, way) in [
+            // 5 points from the window to the panel, and from the box to the border of the window.
+            (
+                Edge::Top,
+                Direction::Row,
+                [1470.0, 0.0, 60.0, 30.0],
+                [1455.0, 30.0, 60.0, 55.0],
+                [1475.0, 25.0, 20.0, 5.0],
+            ),
+            (
+                Edge::Bottom,
+                Direction::Row,
+                [1470.0, 770.0, 60.0, 30.0],
+                [1455.0, 715.0, 60.0, 55.0],
+                [1475.0, 770.0, 20.0, 5.0],
+            ),
+            (
+                Edge::Left,
+                Direction::Column,
+                [1000.0, 370.0, 30.0, 60.0],
+                [1030.0, 360.0, 65.0, 50.0],
+                [1025.0, 375.0, 5.0, 20.0],
+            ),
+            (
+                Edge::Right,
+                Direction::Column,
+                [1970.0, 370.0, 30.0, 60.0],
+                [1905.0, 360.0, 65.0, 50.0],
+                [1970.0, 375.0, 5.0, 20.0],
+            ),
+        ] {
+            let rect = |[x, y, w, h]: [f64; 4]| Rect::new(x, y, w, h);
+            let s = with_panel(edge, direction);
+            assert_eq!((s[0].props.frame, s[1].props.frame), (rect(window), rect(panel)), "{edge:?}");
+            assert_eq!((s[1].props.level, s[1].props.blur_radius), (25, 3.0));
+            let hit = s[0].hits.iter().find(|h| h.id == s[1].key).unwrap();
+            assert_eq!(hit.rect, rect(way), "{edge:?}");
+            assert!(s[0].tracking.contains(&hit.rect.offset(-s[0].props.frame.x, -s[0].props.frame.y)));
+            assert_eq!(s[1].panel.as_ref().unwrap().edge, edge);
+        }
+    }
+
+    #[test]
+    fn the_way_to_a_panel_hides_nothing() {
+        // The second box is below the first, between it and the panel.
+        let s = with_panel(Edge::Top, Direction::Column);
+        let inner = |y| s[0].hits_at(Point::new(1500.0, y))[0].id.clone();
+        let boxes = [inner(10.0), inner(40.0)];
+        assert_ne!(boxes[0], boxes[1]);
+        assert_eq!(boxes.each_ref().map(|b| b.steps.len()), [2, 2]);
+        assert_eq!((inner(27.0), inner(57.0)), (s[1].key.clone(), s[1].key.clone()));
     }
 }

@@ -56,6 +56,7 @@ unsafe extern "C" {
     pub fn SLSSetWindowBackgroundBlurRadius(cid: Cid, wid: Wid, radius: u32) -> CGError;
     pub fn SLSWindowSetShadowProperties(wid: Wid, options: *const CFDictionary) -> CGError;
     pub fn SLSSetWindowLevel(cid: Cid, wid: Wid, level: i32) -> CGError;
+    pub fn SLSSetWindowAlpha(cid: Cid, wid: Wid, alpha: f32) -> CGError;
     pub fn SLSOrderWindow(cid: Cid, wid: Wid, mode: i32, relative_to: Wid) -> CGError;
     pub fn SLSMoveWindow(cid: Cid, wid: Wid, point: *const CGPoint) -> CGError;
     pub fn SLSSetWindowShape(cid: Cid, wid: Wid, x: f32, y: f32, shape: RegionRef) -> CGError;

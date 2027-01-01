@@ -125,7 +125,12 @@ fn measure<'a>(node: &'a Node, around: Direction, tree: &mut TaffyTree<()>, m: &
         let taffy = tree.new_leaf(style).expect(INFALLIBLE);
         return Measured { node, taffy, text: Some(metrics), children: Vec::new() };
     }
-    let children: Vec<_> = node.children().iter().map(|c| measure(c, node.style.direction, tree, m)).collect();
+    let children: Vec<_> = node
+        .children()
+        .iter()
+        .filter(|c| c.panel.is_none())
+        .map(|c| measure(c, node.style.direction, tree, m))
+        .collect();
     let ids: Vec<NodeId> = children.iter().map(|c| c.taffy).collect();
     let taffy = tree.new_with_children(style, &ids).expect(INFALLIBLE);
     Measured { node, taffy, text: None, children }
@@ -194,6 +199,42 @@ pub fn place<'a>(root: &'a Node, window: &Window, d: &Display, m: &mut dyn TextM
     let around = tree.new_with_children(style(&screen, Direction::Row), &[measured.taffy]).expect(INFALLIBLE);
     tree.compute_layout(around, Size::MAX_CONTENT).expect(INFALLIBLE);
     collect(measured, &tree, Point::new(d.frame.x, d.frame.y), (d.frame.x, d.frame.max_x()))
+}
+
+impl Placed<'_> {
+    fn shift(&mut self, dx: f64, dy: f64) {
+        self.rect = self.rect.offset(dx, dy);
+        if let Some(text) = &mut self.text {
+            text.origin = Point::new(text.origin.x + dx, text.origin.y + dy);
+            text.clip = text.clip.offset(dx, dy);
+        }
+        self.children.iter_mut().for_each(|c| c.shift(dx, dy));
+    }
+}
+
+/// Lays out a panel next to a window that is at `edge`, centred on `anchor` as far as the screen
+/// allows. Its margin is the distance to the window and to the edges of the screen.
+pub fn place_panel<'a>(
+    panel: &'a Node,
+    anchor: Rect,
+    window: Rect,
+    edge: Edge,
+    d: &Display,
+    m: &mut dyn TextMeasurer,
+) -> Placed<'a> {
+    let mut placed = place(panel, &Window { level: Level::Above, ..Window::default() }, d, m);
+    let (r, gap, screen) = (placed.rect, panel.style.margin, d.frame);
+    let beside = |middle: f64, size: f64, from: f64, to: f64| (middle - size / 2.0).min(to - size).max(from).round();
+    let x = beside(anchor.x + anchor.width / 2.0, r.width, screen.x + gap.left, screen.max_x() - gap.right);
+    let y = beside(anchor.y + anchor.height / 2.0, r.height, screen.y + gap.top, screen.max_y() - gap.bottom);
+    let (x, y) = match edge {
+        Edge::Top => (x, window.max_y() + gap.top),
+        Edge::Bottom => (x, window.y - gap.bottom - r.height),
+        Edge::Left => (window.max_x() + gap.left, y),
+        Edge::Right => (window.x - gap.right - r.width, y),
+    };
+    placed.shift(x - r.x, y - r.y);
+    placed
 }
 
 #[cfg(test)]
@@ -313,5 +354,23 @@ mod tests {
         assert_eq!(origin(AlignX::Left, AlignY::Top), (0.0, 10.0));
         assert_eq!(origin(AlignX::Center, AlignY::Center), (10.0, 20.0));
         assert_eq!(origin(AlignX::Right, AlignY::Bottom), (20.0, 30.0));
+    }
+
+    #[test]
+    fn panels_stay_on_the_screen() {
+        let margin = Edges { left: 8.0, right: 8.0, top: 6.0, bottom: 4.0 };
+        let panel = container(Style { margin, ..sized(px(100.0), px(40.0)) }, vec![plain("ab")]);
+        let x = |x: f64| {
+            let (anchor, window) = (Rect::new(x, 5.0, 20.0, 20.0), Rect::new(0.0, 0.0, 1000.0, 30.0));
+            let p = place_panel(&panel, anchor, window, Edge::Top, &display(1, 1, 0.0), &mut FakePlatform::new());
+            // What is in it goes with it.
+            let text = p.children[0].text.as_ref().unwrap();
+            assert_eq!(
+                (p.rect.y, p.children[0].rect.x, text.clip.x, text.origin.x),
+                (36.0, p.rect.x, p.rect.x, p.rect.x)
+            );
+            p.rect.x
+        };
+        assert_eq!((x(500.0), x(10.0), x(970.0)), (460.0, 8.0, 892.0));
     }
 }

@@ -16,6 +16,7 @@ use crate::geometry::Point;
 use crate::ipc::{Request, Response};
 use crate::layout::place;
 use crate::lua::{Command, Program, Subscription};
+use crate::panels::Panels;
 use crate::platform::{Battery, Display, Platform};
 use crate::scene::{Hit, WindowScene, build, diff};
 use crate::style::Style;
@@ -54,7 +55,10 @@ pub struct App<P: Platform> {
     /// Something other than an animation changed since the last frame.
     dirty: bool,
     animator: Animator,
+    panels: Panels,
     scenes: Vec<WindowScene>,
+    /// Where the mouse last did something.
+    mouse_at: Point,
     /// The containers under the mouse, from the inside out.
     hovered: Vec<Hit>,
     timers: Timers<Message>,
@@ -88,7 +92,9 @@ impl<P: Platform> App<P> {
             stale: false,
             dirty: false,
             animator: Animator::default(),
+            panels: Panels::default(),
             scenes: Vec::new(),
+            mouse_at: Point::default(),
             hovered: Vec::new(),
             timers: Timers::default(),
             battery: None,
@@ -182,9 +188,13 @@ impl<P: Platform> App<P> {
             self.handle_message(&message, &table([]), true);
         }
         self.check_config(now);
-        self.render(now);
+        if self.render(now) {
+            // No event says that the mouse is no longer over a panel that closed by itself.
+            self.hover();
+            self.render(now);
+        }
 
-        let frame = self.animator.is_active().then_some(now + FRAME_INTERVAL);
+        let frame = (self.animator.is_active() || self.panels.is_active()).then_some(now + FRAME_INTERVAL);
         let reload = self.config.as_ref().map(|_| self.last_check + RELOAD_INTERVAL);
         [self.timers.next_deadline(), frame, reload].into_iter().flatten().min_by(f64::total_cmp)
     }
@@ -364,40 +374,58 @@ impl<P: Platform> App<P> {
         hits.into_iter().flatten().cloned().collect()
     }
 
+    /// Adds the containers around a panel, which are in other windows. The mouse is over them too,
+    /// but clicks stay in the panel.
+    fn with_outer(&self, mut hits: Vec<Hit>) -> Vec<Hit> {
+        let Some(inner) = hits.first().map(|h| h.id.clone()) else { return hits };
+        for h in self.scenes.iter().flat_map(|s| &s.hits) {
+            if inner.is_within(&h.id) && !hits.iter().any(|o| o.id == h.id) {
+                hits.push(h.clone());
+            }
+        }
+        hits.sort_by_key(|h| std::cmp::Reverse(h.id.steps.len()));
+        hits
+    }
+
     fn mouse(&mut self, m: &MouseEvent) {
-        let hits = self.hits_at(m.location);
+        self.mouse_at = m.location;
         match m.kind {
+            MouseKind::Entered | MouseKind::Exited => self.hover(),
             MouseKind::Clicked | MouseKind::Scrolled => {
+                let hits = self.hits_at(m.location);
                 let message = |h: &Hit| {
                     let on = if m.kind == MouseKind::Clicked { &h.on.click } else { &h.on.scroll };
-                    on.clone().map(|message| (message, h.rect))
+                    on.clone().map(|message| (message, h.origin))
                 };
                 // Only the innermost container that wants it gets it.
-                let Some((message, rect)) = hits.iter().find_map(message) else { return };
+                let Some((message, origin)) = hits.iter().find_map(message) else { return };
                 let event = table([
                     ("button", m.button.name().into()),
                     ("modifiers", Value::Str(modifier_names(m.flags))),
-                    ("x", (m.location.x - rect.x).into()),
-                    ("y", (m.location.y - rect.y).into()),
+                    ("x", (m.location.x - origin.x).into()),
+                    ("y", (m.location.y - origin.y).into()),
                     ("delta", m.delta.into()),
                 ]);
                 self.send(&message, &event);
             }
-            MouseKind::Entered | MouseKind::Exited => {
-                let ids = |hits: &[Hit]| hits.iter().map(|h| h.id.clone()).collect::<Vec<Id>>();
-                let (old, new) = (ids(&self.hovered), ids(&hits));
-                if old == new {
-                    return;
-                }
-                let left = self.hovered.iter().filter(|h| !new.contains(&h.id)).filter_map(|h| h.on.exit.clone());
-                let entered = hits.iter().rev().filter(|h| !old.contains(&h.id)).filter_map(|h| h.on.enter.clone());
-                let messages: Vec<Message> = left.chain(entered).collect();
-                self.hovered = hits;
-                self.dirty = true;
-                for message in messages {
-                    self.send(&message, &table([]));
-                }
-            }
+        }
+    }
+
+    /// Finds what the mouse is over now, and sends the messages for what it entered and left.
+    fn hover(&mut self) {
+        let hits = self.with_outer(self.hits_at(self.mouse_at));
+        let ids = |hits: &[Hit]| hits.iter().map(|h| h.id.clone()).collect::<Vec<Id>>();
+        let (old, new) = (ids(&self.hovered), ids(&hits));
+        if old == new {
+            return;
+        }
+        let left = self.hovered.iter().filter(|h| !new.contains(&h.id)).filter_map(|h| h.on.exit.clone());
+        let entered = hits.iter().rev().filter(|h| !old.contains(&h.id)).filter_map(|h| h.on.enter.clone());
+        let messages: Vec<Message> = left.chain(entered).collect();
+        self.hovered = hits;
+        self.dirty = true;
+        for message in messages {
+            self.send(&message, &table([]));
         }
     }
 
@@ -433,13 +461,13 @@ impl<P: Platform> App<P> {
     }
 
     /// Brings the screen up to date: the view if the state changed, then styles, transitions,
-    /// layout and drawing if anything on screen did.
-    fn render(&mut self, now: f64) {
+    /// layout and drawing if anything on screen did. Returns whether a panel the mouse was over closed.
+    fn render(&mut self, now: f64) -> bool {
         if std::mem::take(&mut self.stale) {
             self.run_view();
         }
-        if !std::mem::take(&mut self.dirty) && !self.animator.is_active() {
-            return;
+        if !std::mem::take(&mut self.dirty) && !self.animator.is_active() && !self.panels.is_active() {
+            return false;
         }
         let is_hovered = |id: &Id| self.hovered.iter().any(|h| h.id == *id);
         let mut windows = Vec::new();
@@ -452,8 +480,16 @@ impl<P: Platform> App<P> {
         }
         self.animator.apply(windows.iter_mut().map(|(root, ..)| root as &mut Node), now);
         let platform = &mut self.platform;
-        let scenes: Vec<WindowScene> =
-            windows.iter().map(|(root, window, d)| build(&place(root, window, d, platform), window, d)).collect();
+        let mut scenes: Vec<WindowScene> = Vec::new();
+        for (root, window, d) in &windows {
+            let placed = place(root, window, d, platform);
+            scenes.extend(build(&placed, window, d, platform));
+        }
+        let mouse_is_in = |s: &WindowScene| self.hovered.first().is_some_and(|h| h.id.is_within(&s.key));
+        let is_gone = |s: &WindowScene| !scenes.iter().any(|new| new.key == s.key);
+        let closed = self.scenes.iter().any(|s| s.panel.is_some() && is_gone(s) && mouse_is_in(s));
+        let displays = &self.displays;
+        let scenes = self.panels.apply(scenes, &|id| displays.iter().any(|d| d.id == id.display), now);
         let changes = diff(&self.scenes, &scenes);
         if !changes.is_empty() {
             self.platform.apply(changes);
@@ -463,6 +499,7 @@ impl<P: Platform> App<P> {
         for hit in self.scenes.iter().flat_map(|s| &s.hits) {
             self.hovered.iter_mut().filter(|h| h.id == hit.id).for_each(|h| h.clone_from(hit));
         }
+        closed
     }
 }
 
@@ -863,6 +900,74 @@ mod tests {
         assert_eq!(texts(&f.app).len(), 5);
     }
 
+    /// A bar with a widget that opens a panel, which has a button that opens another one.
+    fn with_panels(name: &str) -> Fixture {
+        let fields = "state = { depth = 0, log = '' }, update = {
+            depth = function(s, depth) s.depth = depth; s.log = s.log .. depth; return s end,
+            clicked = function(s, what, e) s.log = s.log .. what .. e.x .. ',' .. e.y; return s end }";
+        let content = "state.log, rb.container {
+            on_enter = { 'depth', 1 }, on_exit = { 'depth', 0 }, on_click = { 'clicked', 'widget' },
+            style = { width = 50, height = 20 },
+            state.depth > 0 and rb.container {
+                panel = { transition = { duration = 1, curve = 'linear' } },
+                style = { width = 50, height = 40, align_y = 'top', margin = { top = 10 } },
+                rb.container {
+                    on_click = { 'depth', 2 }, style = { width = 50, height = 20 },
+                    state.depth > 1 and rb.container {
+                        panel = {}, on_click = { 'depth', 0 }, style = { width = 50, height = 30 },
+                    },
+                },
+            },
+        }";
+        let mut f = fixture(name, &program(fields, content));
+        f.app.start(0.0);
+        f
+    }
+
+    /// Does something with the mouse at `y`, in the middle of the widget. Returns how many windows
+    /// there are, and the log.
+    fn at(f: &mut Fixture, kind: MouseKind, y: f64, now: f64) -> (usize, String) {
+        let x = f.app.scenes[0].hits.iter().map(|h| h.origin.x).fold(0.0, f64::max) + 25.0;
+        f.app.mouse(&MouseEvent { kind, location: Point::new(x, y), button: MouseButton::Left, flags: 0, delta: 0.0 });
+        f.app.pump(now);
+        (f.app.scenes.len(), texts(&f.app).concat())
+    }
+
+    #[test]
+    fn a_panel_is_a_part_of_its_widget() {
+        let mut f = with_panels("panel");
+        assert_eq!(at(&mut f, MouseKind::Entered, 15.0, 0.0), (2, "1".into()));
+        assert_eq!(f.app.pump(0.5), Some(0.5 + FRAME_INTERVAL));
+        assert_eq!(f.app.scenes[1].props.alpha, 0.5);
+        f.app.pump(1.0);
+        // Under the widget, in the gap and in the panel.
+        for y in [27.0, 35.0, 75.0] {
+            assert_eq!(at(&mut f, MouseKind::Entered, y, 1.0), (2, "1".into()), "{y}");
+        }
+        // Clicks don't reach the widget from the panel, only from under it.
+        assert_eq!(at(&mut f, MouseKind::Clicked, 75.0, 1.0).1, "1");
+        assert_eq!(at(&mut f, MouseKind::Clicked, 15.0, 1.0).1, "1widget25,10");
+        // It is there until it has closed, but the mouse can't get back into it.
+        assert_eq!(at(&mut f, MouseKind::Exited, 500.0, 1.0), (2, "1widget25,100".into()));
+        assert_eq!(at(&mut f, MouseKind::Entered, 75.0, 1.5), (2, "1widget25,100".into()));
+        f.app.pump(2.0);
+        assert_eq!(f.app.scenes.len(), 1);
+    }
+
+    #[test]
+    fn panels_can_have_panels() {
+        let mut f = with_panels("nested");
+        at(&mut f, MouseKind::Entered, 15.0, 0.0);
+        assert_eq!(at(&mut f, MouseKind::Clicked, 45.0, 1.0), (3, "12".into()));
+        assert_eq!(f.app.scenes[2].props.frame.y, 80.0);
+        assert_eq!(at(&mut f, MouseKind::Entered, 95.0, 1.0), (3, "12".into()));
+        assert_eq!(f.app.hovered.len(), 5);
+        // Closing it all from the inside also takes the mouse out of the widget.
+        let (_, log) = at(&mut f, MouseKind::Clicked, 95.0, 1.0);
+        assert_eq!(log, "1200");
+        assert!(f.app.hovered.is_empty());
+    }
+
     #[test]
     fn exit_messages_come_from_the_current_view() {
         let fields = "state = 'out',
@@ -964,8 +1069,14 @@ mod tests {
 #[cfg(test)]
 mod example_configs {
     use super::*;
+    use crate::event::MouseButton;
     use crate::platform::{DrawOp, Volume};
     use crate::testutil::{FakePlatform, waker};
+
+    fn mouse(app: &mut App<FakePlatform>, kind: MouseKind, location: Point) {
+        app.mouse(&MouseEvent { kind, location, button: MouseButton::Left, flags: 0, delta: 0.0 });
+        app.pump(0.0);
+    }
 
     fn app(file: &str) -> App<FakePlatform> {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/config").join(file);
@@ -1069,5 +1180,33 @@ mod example_configs {
         let names: Vec<String> = texts(&app).into_iter().map(|t| t.0).collect();
         assert_eq!(names[..3], ["1", "web", "BAT"]);
         assert_eq!(app.scenes[0].props.frame, crate::geometry::Rect::new(0.0, 0.0, 40.0, 800.0));
+    }
+
+    #[test]
+    fn volume_panel() {
+        let mut app = load("init.lua");
+        let bar = app.scenes[0].props.clone();
+        // The middle of the percentage.
+        let x = 8.0 + 15.0 + texts(&app).into_iter().find(|t| t.0 == "25%").unwrap().1;
+        mouse(&mut app, MouseKind::Entered, Point::new(x, 25.0));
+        app.pump(1.0);
+        assert_eq!((app.scenes.len(), &app.scenes[0].props), (2, &bar));
+        assert!(texts(&app).iter().any(|t| t.0 == "Nothing is playing"));
+
+        let sets_volume = |h: &&Hit| h.on.click.as_ref().is_some_and(|m| m.name == "set_volume");
+        let level = app.scenes[1].hits.iter().find(sets_volume).unwrap().rect;
+        app.waiting.clear();
+        mouse(&mut app, MouseKind::Clicked, Point::new(level.x + level.width / 2.0, level.y));
+        let started = app.waiting.values().next().unwrap().command.cmd.to_string();
+        assert_eq!(started, "osascript -e set volume output volume 50");
+        // The new volume doesn't close it.
+        app.platform.volume = Some(Volume { device: "Speakers".into(), level: Some(0.5), muted: false });
+        app.platform_event(PlatformEvent::VolumeChanged);
+        app.pump(1.0);
+        assert!(app.scenes.len() == 2 && texts(&app).iter().any(|t| t.0 == "50%"));
+
+        mouse(&mut app, MouseKind::Exited, Point::new(x, 500.0));
+        app.pump(2.0);
+        assert_eq!(app.scenes.len(), 1);
     }
 }

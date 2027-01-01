@@ -119,7 +119,7 @@ impl Window {
         self.props.as_ref().map_or(2.0, |p| p.scale)
     }
 
-    /// Applies frame, level, blur, visibility and space membership.
+    /// Applies frame, alpha, level, blur, visibility and space membership.
     pub fn configure(&mut self, cid: Cid, props: WindowProps, sticky_space: Option<u64>) {
         let old = self.props.take();
         let wid = self.wid;
@@ -145,6 +145,9 @@ impl Window {
             }
             if resized || rescaled {
                 clear_backing(cid, wid, size);
+            }
+            if old.as_ref().is_none_or(|o| o.alpha != props.alpha) {
+                SLSSetWindowAlpha(cid, wid, props.alpha as f32);
             }
             let origin = if props.visible { cg(props.frame).origin } else { NIRVANA };
             SLSMoveWindow(cid, wid, &origin);

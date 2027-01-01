@@ -83,6 +83,8 @@ pub struct WindowProps {
     pub frame: Rect,
     pub level: i32,
     pub blur_radius: f64,
+    /// From 0 to 1, for everything in the window.
+    pub alpha: f64,
     /// Hidden windows stay open but are moved off-screen.
     pub visible: bool,
     /// Keep the window on every space.

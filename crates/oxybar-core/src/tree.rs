@@ -3,7 +3,7 @@
 //! A [`Spec`] is what the view said, and only that. [`Spec::resolve`] turns it into a [`Node`]
 //! with complete styles, given what the mouse is over, so hovering needs no Lua.
 
-use crate::style::{Style, Window};
+use crate::style::{Panel, Style, Window};
 use crate::value::{Prop, Value};
 
 /// Property paths and values, in the order they are applied.
@@ -88,6 +88,8 @@ pub struct Spec {
     pub on: Handlers,
     /// Only for the outermost containers.
     pub window: Option<Window>,
+    /// Only for those inside others.
+    pub panel: Option<Panel>,
     pub content: SpecContent,
 }
 
@@ -116,7 +118,7 @@ impl Spec {
             }
         };
         let tracked = !self.hover.is_empty() || self.on.enter.is_some() || self.on.exit.is_some();
-        Node { id, style, on: self.on.clone(), tracked, content }
+        Node { id, style, on: self.on.clone(), tracked, panel: self.panel.clone(), content }
     }
 }
 
@@ -134,6 +136,8 @@ pub struct Node {
     pub on: Handlers,
     /// It matters when the mouse comes and goes.
     pub tracked: bool,
+    /// Makes it a window of its own, next to what it is in.
+    pub panel: Option<Panel>,
     pub content: Content,
 }
 
@@ -158,7 +162,15 @@ mod tests {
 
     fn spec(style: &[(&str, Value)], hover: &[(&str, Value)], content: SpecContent) -> Spec {
         let props = |p: &[(&str, Value)]| p.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect();
-        Spec { key: None, style: props(style), hover: props(hover), on: Handlers::default(), window: None, content }
+        Spec {
+            key: None,
+            style: props(style),
+            hover: props(hover),
+            on: Handlers::default(),
+            window: None,
+            panel: None,
+            content,
+        }
     }
 
     #[test]

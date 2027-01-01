@@ -3,7 +3,7 @@
 use mlua::{Table, UserData};
 
 use super::{MAX_DEPTH, from_lua, optional_message, runtime, userdata};
-use crate::style::{Style, Window};
+use crate::style::{Panel, Style, Window};
 use crate::tree::{Handlers, Props, Spec, SpecContent, Step};
 use crate::value::{Prop, PropError, Value, format_number};
 
@@ -121,6 +121,7 @@ fn text_spec(string: String, style: Props) -> Spec {
         hover: Props::new(),
         on: Handlers::default(),
         window: None,
+        panel: None,
         content: SpecContent::Text(string),
     }
 }
@@ -171,7 +172,7 @@ pub fn container(t: &Table) -> mlua::Result<Element> {
         let (k, _) = pair?;
         let Some(k) = k.as_string().map(|k| k.to_string_lossy()) else { continue };
         match k.as_str() {
-            "key" | "window" | "style" | "on_click" | "on_scroll" | "on_enter" | "on_exit" => {}
+            "key" | "window" | "panel" | "style" | "on_click" | "on_scroll" | "on_enter" | "on_exit" => {}
             _ if is_style(&k) => return Err(runtime(format!("'{k}' belongs in 'style'"))),
             _ => return Err(runtime(format!("unknown property '{k}' in oxybar.container"))),
         }
@@ -190,6 +191,17 @@ pub fn container(t: &Table) -> mlua::Result<Element> {
         check("window", &read("window", &window)?, &mut settings)?;
         Some(settings)
     };
+    let panel: mlua::Value = t.get("panel")?;
+    let panel = if panel.is_nil() {
+        None
+    } else {
+        let mut settings = Panel::default();
+        check("panel", &read("panel", &panel)?, &mut settings)?;
+        Some(settings)
+    };
+    if window.is_some() && panel.is_some() {
+        return Err(runtime("a container can't have both a 'window' and a 'panel'"));
+    }
     let (style, hover) = style(&t.get("style")?)?;
     let on = |name: &str| optional_message(&t.get(name)?, &format!("'{name}'"));
     let on =
@@ -197,9 +209,9 @@ pub fn container(t: &Table) -> mlua::Result<Element> {
     let mut children = Vec::new();
     collect(t, &[], &mut children)?;
     if children.iter().any(|(_, c)| c.window.is_some()) {
-        return Err(runtime("only the outermost containers can have a 'window'"));
+        return Err(runtime("only the outermost containers can have a 'window'; inside them it is a 'panel'"));
     }
-    Ok(Element(Spec { key, style, hover, on, window, content: SpecContent::Children(children) }))
+    Ok(Element(Spec { key, style, hover, on, window, panel, content: SpecContent::Children(children) }))
 }
 
 /// What a view returned: a window, a list of them, or nothing.
@@ -282,6 +294,9 @@ mod tests {
             ("1", "'view' must return containers, got integer"),
             ("rb.container {}", "need a 'window'"),
             ("rb.container { rb.container { window = {} } }", "only the outermost containers can have a 'window'"),
+            ("rb.container { panel = {} }", "need a 'window'"),
+            ("rb.container { window = {}, panel = {} }", "can't have both a 'window' and a 'panel'"),
+            ("rb.container { panel = { edge = 'top' } }", "panel: unknown property 'edge'"),
             ("rb.container { true }", "expected a container, a text or a list of them, got boolean"),
             ("rb.container { width = 3 }", "'width' belongs in 'style'"),
             ("rb.container { hover = {} }", "'hover' belongs in 'style'"),

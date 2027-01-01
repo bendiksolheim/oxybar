@@ -20,6 +20,7 @@ A macOS menu bar replacement in Rust, modelled on SketchyBar (see `NOTES-bar-arc
   - `anim`: transitions between styles, matched by `Id`.
   - `layout`: places a window's containers and texts, using Taffy (CSS flexbox).
   - `scene`: layouts → windows, layers and `DrawOp`s, plus diffing against the previous frame.
+  - `panels`: opens and closes panels by moving and fading their windows. Keeps closing ones on screen after the view has dropped them.
   - `value`, `style`: the property system (dotted paths such as `background.color`), interpolation, and the style types.
   - `app`: the event loop. The platform calls `App::pump(now)` and sleeps until the deadline it returns.
   - `logging`: the `tracing` subscriber.
@@ -40,6 +41,8 @@ A macOS menu bar replacement in Rust, modelled on SketchyBar (see `NOTES-bar-arc
 - Handlers never wait. `rb.exec` only describes a command; `update` returns it and gets the result as a message. A string is run by `/bin/sh`; a list (`{ "open", "-a", app }`) is a program and its arguments, which the shell never interprets, so configs need no quoting (there is deliberately no quoting helper). If a command without a message fails, a warning is logged. Commands are killed after 10 seconds unless given a `timeout`. A timer doesn't start a command that is still running since an earlier tick, so slow ones can't pile up; clicks and other events always start theirs, since each may count. When equal commands (same command, message and timeout) overlap, all run but only the newest one's result is sent, so configs need no guard against results that arrive out of order.
 - `view(state, display)` runs once per display and returns containers with a `window` table, which is what makes a container a window. The screen is like a container around it. `display` has what differs between displays, such as `space` and `notch_width`. The notch is a spacer in the middle.
 - Everything on screen is a container or a text (`rb.text`, strings and numbers), and a text is always a leaf. Looks and layout are in `style`; `key`, `window`, `on_*` and the content are not. Only `font` and `color` are inherited.
+- A container with a `panel` table inside another container is a window of its own that opens from that container, away from the bar's edge. It is open when the view returns it; there is no open or close command. Its `Id` is within its container's, so hovering the panel, or the way there, also hovers the container (one `on_enter`/`on_exit` pair covers both). Clicks stay in the panel. Panels can be nested, and clicking outside doesn't close them yet.
+- Panels slide and fade as whole windows and never change size while they do, since resizing a window every frame flickers.
 - Layout properties are our own small vocabulary, not CSS's: `align_x` and `align_y` don't depend on `direction`, and `"fill"` shares what is left. Containers never shrink below their content; text is only cut off by a `width` or `max_width`.
 - `style.hover` can only change `color`, `background` and `transition`: if hovering changed sizes, things could move away from the mouse and flicker. It is applied by the core without running Lua. `on_enter` and `on_exit` are for changing content.
 - Clicks and scrolling go to the innermost container that has a message for them, and only that one. The mouse area is the container's own box.
@@ -51,7 +54,7 @@ A macOS menu bar replacement in Rust, modelled on SketchyBar (see `NOTES-bar-arc
 - The CLI client is only for message passing and triggering events (`trigger`, `reload`, `exit`), over a Unix socket that carries one JSON line each way. It never changes the bar directly: outsiders `trigger` events, and the program decides what changes. (A `set` command existed and was removed for this reason; don't add it or anything like it back. A read-only `query` command was also removed: Lua handlers get the state directly.)
 - Animations come from the core's own tween engine: a `transition` moves a style from what is on screen to the new one, stepped at 60 Hz while active. Core Animation's own animations are disabled.
 - Logging is `tracing` + `tracing-subscriber`, to stderr (Homebrew sends it to `var/log/oxybar.log`). The level is `info` unless `RUST_LOG` says otherwise. Put data in fields (`info!(?elapsed, "config loaded")`), not in the message. `oxybar.log` in Lua logs at `info` with the target `lua`. CLI errors stay plain `eprintln!`. In tests, `testutil::logs` captures the output.
-- Popups, graphs, sliders, menu-bar aliases and rotated text are not supported yet.
+- Graphs, sliders, menu-bar aliases and rotated text are not supported yet.
 
 ## Commands
 
