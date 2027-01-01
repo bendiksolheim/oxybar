@@ -58,6 +58,7 @@ pub struct FakePlatform {
     pub front_app: Option<String>,
     pub battery: Option<Battery>,
     pub volume: Option<Volume>,
+    pub audio_apps: Vec<String>,
 }
 
 impl FakePlatform {
@@ -82,6 +83,9 @@ impl Platform for FakePlatform {
     }
     fn volume(&mut self) -> Option<Volume> {
         self.volume.clone()
+    }
+    fn audio_apps(&mut self) -> Vec<String> {
+        self.audio_apps.clone()
     }
     fn measure_text(&mut self, text: &str, _font: &Font) -> TextMetrics {
         metrics(text)

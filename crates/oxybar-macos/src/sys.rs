@@ -189,6 +189,11 @@ pub const kAudioObjectPropertyScopeGlobal: u32 = u32::from_be_bytes(*b"glob");
 pub const kAudioObjectPropertyScopeOutput: u32 = u32::from_be_bytes(*b"outp");
 pub const kAudioObjectPropertyName: u32 = u32::from_be_bytes(*b"lnam");
 pub const kAudioHardwarePropertyDefaultOutputDevice: u32 = u32::from_be_bytes(*b"dOut");
+pub const kAudioHardwarePropertyProcessObjectList: u32 = u32::from_be_bytes(*b"prs#");
+pub const kAudioProcessPropertyPID: u32 = u32::from_be_bytes(*b"ppid");
+pub const kAudioProcessPropertyDevices: u32 = u32::from_be_bytes(*b"pdv#");
+pub const kAudioProcessPropertyIsRunning: u32 = u32::from_be_bytes(*b"pir?");
+pub const kAudioProcessPropertyIsRunningOutput: u32 = u32::from_be_bytes(*b"piro");
 pub const kAudioDevicePropertyMute: u32 = u32::from_be_bytes(*b"mute");
 /// What the volume keys change, also on devices with one volume per channel. From AudioToolbox.
 pub const kAudioHardwareServiceDeviceProperty_VirtualMainVolume: u32 = u32::from_be_bytes(*b"vmvc");
@@ -199,6 +204,13 @@ unsafe extern "C" {}
 
 #[link(name = "CoreAudio", kind = "framework")]
 unsafe extern "C-unwind" {
+    pub fn AudioObjectGetPropertyDataSize(
+        object: AudioObjectID,
+        address: *const AudioObjectPropertyAddress,
+        qualifier_size: u32,
+        qualifier: *const c_void,
+        size: *mut u32,
+    ) -> OSStatus;
     pub fn AudioObjectGetPropertyData(
         object: AudioObjectID,
         address: *const AudioObjectPropertyAddress,
@@ -219,6 +231,12 @@ unsafe extern "C-unwind" {
         listener: AudioObjectPropertyListenerProc,
         user: *mut c_void,
     ) -> OSStatus;
+}
+
+// In libSystem, which is always linked.
+unsafe extern "C" {
+    /// The app that a helper process works for, or the process itself. Private.
+    pub fn responsibility_get_pid_responsible_for_pid(pid: i32) -> i32;
 }
 
 #[link(name = "ColorSync", kind = "framework")]

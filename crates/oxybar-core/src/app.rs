@@ -4,7 +4,7 @@
 //! Events become messages, messages change the program's state, and the state becomes a view.
 //! However much happened, the view runs once per pump and display.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -62,6 +62,8 @@ pub struct App<P: Platform> {
     battery: Option<Battery>,
     /// The data of the last `volume_changed`.
     volume: Option<Value>,
+    /// The apps of the last `audio_apps_changed`.
+    audio_apps: Option<BTreeSet<String>>,
     sender: EventSender,
     rx: Receiver<Event>,
     /// By process id.
@@ -91,6 +93,7 @@ impl<P: Platform> App<P> {
             timers: Timers::default(),
             battery: None,
             volume: None,
+            audio_apps: None,
             sender: EventSender::new(tx, waker),
             rx,
             waiting: HashMap::new(),
@@ -162,6 +165,8 @@ impl<P: Platform> App<P> {
         self.dispatch_battery();
         self.volume = None;
         self.refresh_volume();
+        self.audio_apps = None;
+        self.refresh_audio_apps();
         if let Some(app) = self.platform.front_app() {
             self.platform_event(PlatformEvent::FrontAppChanged(app));
         }
@@ -290,6 +295,7 @@ impl<P: Platform> App<P> {
                 }
             }
             E::VolumeChanged => self.refresh_volume(),
+            E::AudioAppsChanged => self.refresh_audio_apps(),
             E::SystemWillSleep => self.dispatch("system_will_sleep", &table([])),
             E::SystemWoke => self.dispatch("system_woke", &table([])),
             // A distributed notification is an event under its own name.
@@ -336,6 +342,18 @@ impl<P: Platform> App<P> {
         if data != self.volume {
             self.volume = data.clone();
             data.iter().for_each(|data| self.dispatch("volume_changed", data));
+        }
+    }
+
+    /// Sends the apps that are outputting sound, sorted, if they differ from what was last sent. The
+    /// platform reports each change several times.
+    fn refresh_audio_apps(&mut self) {
+        let apps = Some(BTreeSet::from_iter(self.platform.audio_apps()));
+        if apps != self.audio_apps {
+            self.audio_apps = apps.clone();
+            let names = apps.into_iter().flatten().map(Value::Str);
+            let list = (1..).map(|i| Value::from(f64::from(i))).zip(names).collect();
+            self.dispatch("audio_apps_changed", &table([("apps", Value::Table(list))]));
         }
     }
 
@@ -655,6 +673,27 @@ mod tests {
         f.app.reload(0.0).unwrap();
         f.app.pump(0.0);
         assert_eq!(texts(&f.app), sent[4..]);
+    }
+
+    #[test]
+    fn audio_apps_are_sent_when_they_change() {
+        let fields = "state = {},
+            subscriptions = { rb.on('audio_apps_changed', 'got') },
+            update = { got = function(state, event)
+                table.insert(state, #event.apps .. ':' .. table.concat(event.apps, ','))
+                return state
+            end }";
+        let mut f = fixture("audio_apps", &program(fields, "state"));
+        f.app.start(0.0);
+        for apps in [&["Slack", "Music", "Slack"][..], &["Music", "Slack"], &["Music"], &[]] {
+            f.app.platform.audio_apps = apps.iter().map(ToString::to_string).collect();
+            platform(&mut f.app, PlatformEvent::AudioAppsChanged);
+        }
+        assert_eq!(texts(&f.app), ["0:", "2:Music,Slack", "1:Music", "0:"]);
+        // A new program hasn't been told anything.
+        f.app.reload(0.0).unwrap();
+        f.app.pump(0.0);
+        assert_eq!(texts(&f.app), ["0:"]);
     }
 
     #[test]
@@ -986,6 +1025,15 @@ mod example_configs {
         assert_eq!(shown(Some(0.25), false), "🔊 25%");
         assert_eq!(shown(Some(0.25), true), "🔇 25%");
         assert_eq!(shown(None, false), "🔊");
+    }
+
+    #[test]
+    fn audio_apps() {
+        let mut app = load("init.lua");
+        app.platform.audio_apps = vec!["Slack".into(), "Music".into()];
+        app.platform_event(PlatformEvent::AudioAppsChanged);
+        app.pump(0.0);
+        assert!(texts(&app).iter().any(|t| t.0 == "Music, Slack"));
     }
 
     #[test]

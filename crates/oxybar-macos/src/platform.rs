@@ -8,6 +8,7 @@ use oxybar_core::platform::{Battery, Display, Platform, TextMetrics, Volume, Win
 use oxybar_core::style::Font;
 use oxybar_core::tree::Id;
 
+use crate::audio_apps::Processes;
 use crate::draw::{self, Fonts};
 use crate::sys::*;
 use crate::volume::Output;
@@ -20,6 +21,7 @@ pub struct MacPlatform {
     windows: HashMap<Id, Window>,
     fonts: Fonts,
     output: Output,
+    audio: Processes,
 }
 
 impl MacPlatform {
@@ -35,6 +37,7 @@ impl MacPlatform {
             windows: HashMap::new(),
             fonts: Fonts::default(),
             output: Output::default(),
+            audio: Processes::default(),
         })
     }
 
@@ -61,6 +64,10 @@ impl Platform for MacPlatform {
 
     fn volume(&mut self) -> Option<Volume> {
         self.output.query()
+    }
+
+    fn audio_apps(&mut self) -> Vec<String> {
+        self.audio.query()
     }
 
     fn measure_text(&mut self, text: &str, font: &Font) -> TextMetrics {

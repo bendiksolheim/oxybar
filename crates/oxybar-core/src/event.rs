@@ -62,6 +62,8 @@ pub enum PlatformEvent {
     PowerChanged,
     /// The volume, mute or default output device may have changed.
     VolumeChanged,
+    /// The apps that are outputting sound may have changed.
+    AudioAppsChanged,
     SystemWillSleep,
     SystemWoke,
     MenuBarChanged,

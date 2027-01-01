@@ -121,6 +121,9 @@
 ---@field muted boolean
 ---@field device string The name of the output device.
 
+---@class oxybar.AudioAppsEvent
+---@field apps string[] The names of the apps that are outputting sound, sorted. Some apps keep outputting silence while paused. Command line tools may be missing.
+
 ---What a command's message comes with.
 ---@class oxybar.Result
 ---@field output string
@@ -177,9 +180,9 @@ function rb.text(text, style) end
 ---Sends a message when an event happens. Any name works: `oxybar trigger` sends events, and
 ---distributed notifications arrive under their own name.
 ---
----`started`, `space_changed`, `front_app_changed`, `battery_changed` and `volume_changed` are sent
----once when the bar starts. Without a battery, `battery_changed` never is.
----@param event "started"|"space_changed"|"front_app_changed"|"battery_changed"|"volume_changed"|"displays_changed"|"system_will_sleep"|"system_woke"|string
+---`started`, `space_changed`, `front_app_changed`, `battery_changed`, `volume_changed` and
+---`audio_apps_changed` are sent once when the bar starts. Without a battery, `battery_changed` never is.
+---@param event "started"|"space_changed"|"front_app_changed"|"battery_changed"|"volume_changed"|"audio_apps_changed"|"displays_changed"|"system_will_sleep"|"system_woke"|string
 ---@param message oxybar.Message
 ---@return oxybar.Subscription
 function rb.on(event, message) end

@@ -127,6 +127,8 @@ pub trait Platform {
     fn battery(&mut self) -> Option<Battery>;
     /// The volume, if there is an output device.
     fn volume(&mut self) -> Option<Volume>;
+    /// The names of the apps that are outputting sound, in any order and possibly repeated.
+    fn audio_apps(&mut self) -> Vec<String>;
     fn measure_text(&mut self, text: &str, font: &Font) -> TextMetrics;
     /// Applies one batch of changes atomically.
     fn apply(&mut self, changes: Vec<WindowChange>);

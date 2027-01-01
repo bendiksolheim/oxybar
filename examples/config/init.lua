@@ -28,11 +28,12 @@ end
 ---@field awake boolean Whether caffeinate is running.
 ---@field battery oxybar.BatteryEvent? Missing on machines without a battery.
 ---@field volume oxybar.VolumeEvent? Missing without an output device.
+---@field audio_apps string[] The apps that are outputting sound.
 ---@field weather string? Missing until it has been fetched.
 
 return rb.program {
   ---@type State
-  state = { time = now(), front_app = "", focus = false, awake = false },
+  state = { time = now(), front_app = "", focus = false, awake = false, audio_apps = {} },
 
   subscriptions = {
     rb.every(10, "tick"),
@@ -43,6 +44,7 @@ return rb.program {
     rb.on("system_woke", "tick"),
     rb.on("battery_changed", "battery_changed"),
     rb.on("volume_changed", "volume_changed"),
+    rb.on("audio_apps_changed", "audio_apps_changed"),
     rb.on("front_app_changed", "front_app_changed"),
     -- Sent by other tools: oxybar trigger focus_mode STATE=on
     rb.on("focus_mode", "focus_changed"),
@@ -59,6 +61,10 @@ return rb.program {
     end,
     volume_changed = function(state, event)
       state.volume = event
+      return state
+    end,
+    audio_apps_changed = function(state, event)
+      state.audio_apps = event.apps
       return state
     end,
     front_app_changed = function(state, event)
@@ -109,6 +115,10 @@ return rb.program {
         state.focus and rb.text("Focus", { color = theme.colors.accent }),
         state.weather,
         state.battery and battery(state.battery),
+        #state.audio_apps > 0 and rb.text(
+          table.concat(state.audio_apps, ", "),
+          { max_width = 120, color = theme.colors.muted }
+        ),
         state.volume and volume(state.volume),
         caffeine.view(state.awake),
         button { on_click = { "open", "Calendar" }, state.time },
