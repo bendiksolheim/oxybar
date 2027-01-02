@@ -59,6 +59,26 @@
 ---@field background? oxybar.Background
 ---@field transition? oxybar.Transition Also moves everything inside that has no transition of its own.
 
+---A part of a circle, in the middle of the container it is drawn in and as large as fits. Padding
+---makes no difference. A shape takes no room, so a container with only shapes needs a size.
+---@class oxybar.Arc
+---@field from? number Where it starts, as a fraction of a turn clockwise from the top. `0` by default.
+---@field to? number Where it ends. `1` by default, so an arc is a whole circle. Nothing is drawn unless it is after `from`.
+---@field thickness? number Inwards from the edge of the circle. `2` by default. As thick as half the container, it is a pie.
+---@field color? oxybar.Color The container's `color` by default.
+---@field cap? "butt"|"round" The ends. Round ones reach beyond `from` and `to`. `"butt"` by default.
+---@field transition? oxybar.Transition The container's by default.
+
+---@class oxybar.KeyedArc: oxybar.Arc
+---@field key? string|number Unique in the `draw` it is in. Lets transitions follow shapes that change places.
+
+---Made with `oxybar.arc`.
+---@class oxybar.Shape
+
+---Shapes, where later ones are on top. `nil` and `false` are skipped.
+---@class oxybar.ShapeList
+---@field [integer] oxybar.Shape|oxybar.ShapeList|false|nil
+
 ---@class oxybar.HoverStyle
 ---@field color? oxybar.Color
 ---@field background? oxybar.Background
@@ -101,6 +121,7 @@
 ---@field key? string|number Unique in the container around it. Lets transitions follow containers that change places.
 ---@field window? oxybar.Window Needed on the containers that `view` returns, and not allowed on others.
 ---@field panel? oxybar.Panel Not on the containers that `view` returns.
+---@field draw? oxybar.ShapeList|false Shapes between the background and the content.
 ---@field style? oxybar.ContainerStyle
 ---@field on_click? oxybar.Message With an `oxybar.MouseEvent`. Only the innermost container that has one sends it.
 ---@field on_scroll? oxybar.Message With an `oxybar.MouseEvent`. Only the innermost container that has one sends it.
@@ -189,6 +210,11 @@ function rb.container(container) end
 ---@param style? oxybar.Style
 ---@return oxybar.Element
 function rb.text(text, style) end
+
+---A part of a circle, for the `draw` of a container: rings, gauges and pies.
+---@param arc oxybar.KeyedArc
+---@return oxybar.Shape
+function rb.arc(arc) end
 
 ---Sends a message when an event happens. Any name works: `oxybar trigger` sends events, and
 ---distributed notifications arrive under their own name.

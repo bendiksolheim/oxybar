@@ -29,7 +29,7 @@ impl Font {
             font.style = style.to_owned();
         }
         if let Some(size) = parts.next() {
-            font.size = size.trim().parse().ok()?;
+            font.size = size.trim().parse().ok().filter(|s: &f64| s.is_finite())?;
         }
         parts.next().is_none().then_some(font)
     }
@@ -205,7 +205,18 @@ pub enum Direction {
     Column,
 }
 string_enum!(Direction { Row = "row", Column = "column" });
-snap!(AlignX, AlignY, Direction, Transition);
+
+/// How the ends of a stroke look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Cap {
+    /// Straight, exactly where the stroke ends.
+    #[default]
+    Butt,
+    /// A half circle beyond it.
+    Round,
+}
+string_enum!(Cap { Butt = "butt", Round = "round" });
+snap!(AlignX, AlignY, Direction, Transition, Cap);
 
 /// The style of a container or text.
 #[derive(Debug, Clone, PartialEq)]
@@ -290,6 +301,35 @@ impl Style {
     /// What something inside a box with this style starts from.
     pub fn inherited(&self) -> Style {
         Style { font: self.font.clone(), color: self.color, transition: self.transition.clone(), ..Style::default() }
+    }
+}
+
+/// A part of a circle, drawn in a container and as large as fits in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Arc {
+    /// Fractions of a turn, clockwise from the top.
+    pub from: f64,
+    pub to: f64,
+    /// Inwards from the edge of the circle.
+    pub thickness: f64,
+    pub color: Color,
+    pub cap: Cap,
+    pub transition: Transition,
+}
+props!(Arc { from, to, thickness, color, cap, transition });
+lerp!(Arc { from, to, thickness, color, cap, transition });
+
+impl Arc {
+    /// A whole circle, with what it inherits from the container it is drawn in.
+    pub fn inherited(around: &Style) -> Arc {
+        Arc {
+            from: 0.0,
+            to: 1.0,
+            thickness: 2.0,
+            color: around.color,
+            cap: Cap::default(),
+            transition: around.transition.clone(),
+        }
     }
 }
 
@@ -385,7 +425,7 @@ mod tests {
         let g = Font::parse(&f, "::12").unwrap();
         assert_eq!((g.family.as_str(), g.style.as_str(), g.size), ("Hack Nerd Font", "Bold", 12.0));
         assert_eq!(Font::parse(&base, "A").unwrap().style, "Semibold");
-        assert!(Font::parse(&base, "A:B:x").is_none());
+        assert!(Font::parse(&base, "A:B:x").is_none() && Font::parse(&base, "A:B:nan").is_none());
         assert!(Font::parse(&base, "A:B:1:extra").is_none());
     }
 

@@ -8,7 +8,7 @@ use crate::tree::{Content, Handlers, Id, Node, Step};
 
 fn node(style: Style, content: Content) -> Node {
     let id = Id::root(1, Step::Position(vec![1]));
-    Node { id, style, on: Handlers::default(), tracked: false, panel: None, content }
+    Node { id, style, on: Handlers::default(), tracked: false, panel: None, draw: Vec::new(), content }
 }
 
 pub fn text(string: &str, style: Style) -> Node {

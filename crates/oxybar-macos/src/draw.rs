@@ -10,7 +10,7 @@ use objc2_core_foundation::{
 };
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
-    CGImageByteOrderInfo, CGPath, CGPathDrawingMode,
+    CGImageByteOrderInfo, CGLineCap, CGPath, CGPathDrawingMode,
 };
 use objc2_core_text::{
     CTFont, CTFontDescriptor, CTLine, kCTFontAttributeName, kCTFontFamilyNameAttribute, kCTFontStyleNameAttribute,
@@ -18,7 +18,7 @@ use objc2_core_text::{
 };
 use oxybar_core::geometry::Rect;
 use oxybar_core::platform::{DrawOp, TextMetrics};
-use oxybar_core::style::Font;
+use oxybar_core::style::{Cap, Font};
 use oxybar_core::value::Color;
 
 /// Caches CTFonts by their spec string.
@@ -126,6 +126,22 @@ pub fn render(ops: &[DrawOp], size: Rect, scale: f64, fonts: &mut Fonts) -> Opti
                     CGContext::add_path(c, Some(&rounded(cg_rect(r), (radius - inset).max(0.0))));
                     CGContext::draw_path(c, CGPathDrawingMode::Stroke);
                 }
+            }
+            DrawOp::Arc { center, radius, start, end, width, color, cap } => {
+                stroke_color(&ctx, *color);
+                CGContext::save_g_state(c);
+                CGContext::set_line_width(c, *width);
+                CGContext::set_line_cap(
+                    c,
+                    match cap {
+                        Cap::Butt => CGLineCap::Butt,
+                        Cap::Round => CGLineCap::Round,
+                    },
+                );
+                // Increasing angles go clockwise, since the context is flipped.
+                CGContext::add_arc(c, center.x, center.y, *radius, *start, *end, 0);
+                CGContext::draw_path(c, CGPathDrawingMode::Stroke);
+                CGContext::restore_g_state(c);
             }
             DrawOp::Text { origin, clip, text, font, color } => {
                 let l = line(&fonts.get(font), text);

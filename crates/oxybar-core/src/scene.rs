@@ -1,11 +1,13 @@
 //! Turns layouts into windows, layers and draw operations, and diffs them against the
 //! previous frame so the platform only redraws what changed.
 
+use std::f64::consts::TAU;
+
 use crate::geometry::{Point, Rect};
 use crate::layout::{Placed, TextMeasurer, place_panel};
 use crate::panels::Opening;
 use crate::platform::{Display, DrawOp, LayerChange, WindowChange, WindowProps};
-use crate::style::{Background, Edge, Level, Window};
+use crate::style::{Arc, Background, Edge, Level, Window};
 use crate::tree::{Content, Handlers, Id};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -67,10 +69,35 @@ fn rect_op(rect: Rect, bg: &Background) -> DrawOp {
     }
 }
 
+/// The largest circle in the middle of `rect`, or the part of it that is there.
+fn arc_op(rect: Rect, arc: &Arc) -> Option<DrawOp> {
+    let outer = rect.width.min(rect.height) / 2.0;
+    let width = arc.thickness.min(outer);
+    let turn = (arc.to - arc.from).min(1.0);
+    if width <= 0.0 || turn <= 0.0 || !arc.color.is_visible() {
+        return None;
+    }
+    // Ours start at the top, and a draw operation's at the right.
+    let start = (arc.from - 0.25) * TAU;
+    Some(DrawOp::Arc {
+        center: Point::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0),
+        radius: outer - width / 2.0,
+        start,
+        end: start + turn * TAU,
+        width,
+        color: arc.color,
+        cap: arc.cap,
+    })
+}
+
 fn translate(op: DrawOp, dx: f64, dy: f64) -> DrawOp {
     match op {
         DrawOp::Rect { rect, radius, fill, border, border_width } => {
             DrawOp::Rect { rect: rect.offset(dx, dy), radius, fill, border, border_width }
+        }
+        DrawOp::Arc { center, radius, start, end, width, color, cap } => {
+            let center = Point::new(center.x + dx, center.y + dy);
+            DrawOp::Arc { center, radius, start, end, width, color, cap }
         }
         DrawOp::Text { origin, clip, text, font, color } => DrawOp::Text {
             origin: Point::new(origin.x + dx, origin.y + dy),
@@ -90,6 +117,7 @@ fn layer(p: &Placed, window: Rect) -> Option<Layer> {
     if style.background.is_visible() {
         ops.push(rect_op(p.rect, &style.background));
     }
+    ops.extend(p.node.draw.iter().filter_map(|shape| arc_op(p.rect, &shape.arc)));
     if let (Content::Text(string), Some(text)) = (&p.node.content, &p.text) {
         bounds = bounds.union(&text.clip);
         ops.push(DrawOp::Text {
@@ -258,9 +286,9 @@ pub fn diff(old: &[WindowScene], new: &[WindowScene]) -> Vec<WindowChange> {
 mod tests {
     use super::*;
     use crate::layout::place;
-    use crate::style::{Direction, Edges, Length, Panel, Style};
+    use crate::style::{Cap, Direction, Edges, Length, Panel, Style};
     use crate::testutil::{FakePlatform, container, display, text};
-    use crate::tree::Node;
+    use crate::tree::{Node, Shape};
     use crate::value::Color;
 
     fn scene(root: &Node, window: &Window) -> Vec<WindowScene> {
@@ -306,6 +334,66 @@ mod tests {
         let s = &scene(&bar(10.5, Color::WHITE), &Window::default())[0];
         assert_eq!(s.layers[0].frame, Rect::new(10.0, 8.0, 31.0, 14.0));
         assert!(matches!(s.layers[0].ops[0], DrawOp::Rect { rect, .. } if rect.x == 0.5));
+    }
+
+    /// A box of 30 by 20 points with a text and arcs in it.
+    fn ring(arcs: Vec<Arc>) -> WindowScene {
+        let style = Style {
+            width: Length::Points(30.0),
+            height: Length::Points(20.0),
+            padding: Edges { left: 7.0, ..Edges::default() },
+            background: solid(),
+            ..Style::default()
+        };
+        let mut root = container(style, vec![text("a", Style::default())]);
+        root.draw = arcs.into_iter().map(|arc| Shape { id: root.id.clone(), arc }).collect();
+        scene(&root, &Window::default()).remove(0)
+    }
+
+    fn arc(from: f64, to: f64, thickness: f64) -> Arc {
+        Arc { from, to, thickness, ..Arc::inherited(&Style::default()) }
+    }
+
+    #[test]
+    fn arcs_are_between_the_background_and_the_content() {
+        let s = ring(vec![arc(0.0, 1.0, 4.0), Arc { cap: Cap::Round, ..arc(0.25, 0.5, 4.0) }]);
+        assert_eq!(s.layers.len(), 2);
+        assert!(matches!(s.layers[1].ops[..], [DrawOp::Text { .. }]));
+        let [DrawOp::Rect { .. }, whole, quarter] = &s.layers[0].ops[..] else { panic!() };
+        let expected = |start, end, cap| DrawOp::Arc {
+            center: Point::new(15.0, 10.0),
+            radius: 8.0,
+            start,
+            end,
+            width: 4.0,
+            color: Color::WHITE,
+            cap,
+        };
+        // From the top and all the way round, and from the right to the bottom.
+        assert_eq!(*whole, expected(-TAU / 4.0, TAU * 0.75, Cap::Butt));
+        assert_eq!(*quarter, expected(0.0, TAU / 4.0, Cap::Round));
+    }
+
+    #[test]
+    fn arcs_are_kept_within_bounds() {
+        let drawn = |arc: Arc| match ring(vec![arc]).layers[0].ops[..] {
+            [_, DrawOp::Arc { radius, start, end, width, .. }] => Some((radius, width, (end - start) / TAU)),
+            _ => None,
+        };
+        assert_eq!(drawn(arc(0.0, 3.0, 2.0)), Some((9.0, 2.0, 1.0)));
+        // As thick as the circle is large, it is a pie.
+        assert_eq!(drawn(arc(0.0, 0.5, 50.0)), Some((5.0, 10.0, 0.5)));
+        for nothing in [arc(0.0, 0.0, 2.0), arc(0.5, 0.2, 2.0), arc(0.0, 1.0, 0.0), arc(0.0, 1.0, -1.0)] {
+            assert_eq!(drawn(nothing), None);
+        }
+        assert_eq!(drawn(Arc { color: Color::TRANSPARENT, ..arc(0.0, 1.0, 2.0) }), None);
+    }
+
+    #[test]
+    fn a_new_arc_only_redraws_its_container() {
+        let changes = diff(&[ring(vec![arc(0.0, 0.5, 2.0)])], &[ring(vec![arc(0.0, 0.6, 2.0)])]);
+        let [WindowChange::Update { props: None, layers, tracking: None, .. }] = &changes[..] else { panic!() };
+        assert!(matches!(&layers[..], [LayerChange::Upsert { ops: Some(_), z: 0, .. }]));
     }
 
     #[test]

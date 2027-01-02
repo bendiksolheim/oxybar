@@ -3,14 +3,14 @@
 //! A [`Spec`] is what the view said, and only that. [`Spec::resolve`] turns it into a [`Node`]
 //! with complete styles, given what the mouse is over, so hovering needs no Lua.
 
-use crate::style::{Panel, Style, Window};
+use crate::style::{Arc, Panel, Style, Window};
 use crate::value::{Prop, Value};
 
 /// Property paths and values, in the order they are applied.
 pub type Props = Vec<(String, Value)>;
 
 /// Sets properties that have already been checked.
-fn apply(style: &mut Style, props: &Props) {
+fn apply(style: &mut dyn Prop, props: &Props) {
     for (path, value) in props {
         style.set(path, value).expect("properties are checked when parsed");
     }
@@ -78,6 +78,13 @@ pub enum SpecContent {
     Children(Vec<(Step, Spec)>),
 }
 
+/// A shape as the view described it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShapeSpec {
+    pub key: Option<String>,
+    pub arc: Props,
+}
+
 /// A container or text as the view described it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spec {
@@ -90,6 +97,8 @@ pub struct Spec {
     pub window: Option<Window>,
     /// Only for those inside others.
     pub panel: Option<Panel>,
+    /// Between the background and the content, with the place of each. Always empty for a text.
+    pub draw: Vec<(Step, ShapeSpec)>,
     pub content: SpecContent,
 }
 
@@ -110,6 +119,12 @@ impl Spec {
         if !self.hover.is_empty() && is_hovered(&id) {
             apply(&mut style, &self.hover);
         }
+        let shape = |(step, s): &(Step, ShapeSpec)| {
+            let mut arc = Arc::inherited(&style);
+            apply(&mut arc, &s.arc);
+            Shape { id: id.child(step.clone()), arc }
+        };
+        let draw = self.draw.iter().map(shape).collect();
         let content = match &self.content {
             SpecContent::Text(string) => Content::Text(string.clone()),
             SpecContent::Children(children) => {
@@ -118,7 +133,7 @@ impl Spec {
             }
         };
         let tracked = !self.hover.is_empty() || self.on.enter.is_some() || self.on.exit.is_some();
-        Node { id, style, on: self.on.clone(), tracked, panel: self.panel.clone(), content }
+        Node { id, style, on: self.on.clone(), tracked, panel: self.panel.clone(), draw, content }
     }
 }
 
@@ -126,6 +141,14 @@ impl Spec {
 pub enum Content {
     Text(String),
     Children(Vec<Node>),
+}
+
+/// A shape with the looks it has on screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shape {
+    /// Unique among shapes only: a child of the same container can have the same one.
+    pub id: Id,
+    pub arc: Arc,
 }
 
 /// A container or text with the style it has on screen.
@@ -138,6 +161,7 @@ pub struct Node {
     pub tracked: bool,
     /// Makes it a window of its own, next to what it is in.
     pub panel: Option<Panel>,
+    pub draw: Vec<Shape>,
     pub content: Content,
 }
 
@@ -169,6 +193,7 @@ mod tests {
             on: Handlers::default(),
             window: None,
             panel: None,
+            draw: Vec::new(),
             content,
         }
     }
@@ -187,6 +212,22 @@ mod tests {
         assert!(node.tracked && !child.tracked && child.children().is_empty());
         let node = root.resolve(id.clone(), &Style::default(), &|i| *i == id);
         assert_eq!(node.children()[0].style.color, Color(0xff222222));
+    }
+
+    #[test]
+    fn shapes_inherit_from_their_container() {
+        let style = [("color", Value::from("#111111")), ("transition.duration", 1.0.into())];
+        let mut root = spec(&style, &[("color", "#222222".into())], SpecContent::Children(vec![]));
+        let shape =
+            |props: &[(&str, Value)]| ShapeSpec { key: None, arc: spec(props, &[], root.content.clone()).style };
+        root.draw = vec![(position(1), shape(&[])), (position(2), shape(&[("color", "#333333".into())]))];
+        let id = Id::root(1, position(1));
+        let node = root.resolve(id.clone(), &Style::default(), &|_| false);
+        assert_eq!(node.draw.iter().map(|s| s.arc.color).collect::<Vec<_>>(), [Color(0xff111111), Color(0xff333333)]);
+        assert_eq!((node.draw[0].arc.to, node.draw[0].arc.transition.duration), (1.0, 1.0));
+        assert!(node.draw[1].id.is_within(&id) && node.draw[1].id != node.draw[0].id);
+        let node = root.resolve(id, &Style::default(), &|_| true);
+        assert_eq!(node.draw.iter().map(|s| s.arc.color).collect::<Vec<_>>(), [Color(0xff222222), Color(0xff333333)]);
     }
 
     #[test]

@@ -324,6 +324,7 @@ fn install(lua: &Lua, dir: Option<&Path>) -> mlua::Result<()> {
     rb.set("program", lua.create_function(|_, t: Table| Definition::parse(&t))?)?;
     rb.set("container", lua.create_function(|_, t: Table| element::container(&t))?)?;
     rb.set("text", lua.create_function(|_, (s, style): (mlua::Value, mlua::Value)| element::text(&s, &style))?)?;
+    rb.set("arc", lua.create_function(|_, t: Table| element::arc(&t))?)?;
     rb.set("every", lua.create_function(|_, (s, m): (f64, mlua::Value)| Subscription::every(s, &m))?)?;
     rb.set("on", lua.create_function(on)?)?;
     rb.set("exec", lua.create_function(exec)?)?;

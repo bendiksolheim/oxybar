@@ -1,4 +1,4 @@
--- Battery percentage, coloured when low.
+-- Battery percentage with a ring that shows it, coloured when low.
 local rb = require("oxybar")
 local theme = require("theme")
 
@@ -14,7 +14,13 @@ end
 return function(battery)
   return rb.container {
     style = { padding = { x = theme.padding }, gap = 8, color = color(battery) },
-    rb.text(battery.plugged_in and "AC" or "BAT", { font = theme.fonts.icon }),
+    rb.container {
+      style = { width = 16, height = 16, transition = { duration = 0.4 } },
+      draw = {
+        rb.arc { thickness = 3, color = theme.colors.hover },
+        rb.arc { thickness = 3, to = battery.percent / 100 },
+      },
+    },
     battery.percent .. "%",
   }
 end

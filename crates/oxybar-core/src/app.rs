@@ -1109,7 +1109,11 @@ mod example_configs {
         let mut app = load("init.lua");
         let shown = texts(&app);
         let names: Vec<&str> = shown.iter().map(|t| t.0.as_str()).collect();
-        assert_eq!(names[..9], ["\u{F8FF}", "1", "2", "3", "4", "5", "Finder", "AC", "87%"]);
+        assert_eq!(names[..8], ["\u{F8FF}", "1", "2", "3", "4", "5", "Finder", "87%"]);
+        let ops = app.scenes[0].layers.iter().flat_map(|l| &l.ops);
+        let turn =
+            |op: &DrawOp| if let DrawOp::Arc { start, end, .. } = op { Some((end - start).to_degrees()) } else { None };
+        assert_eq!(ops.filter_map(turn).map(f64::round).collect::<Vec<_>>(), [360.0, 313.0]);
         assert_eq!(app.scenes[0].props.frame, crate::geometry::Rect::new(8.0, 10.0, 984.0, 32.0));
         // The left side ends before the notch in the middle, and the clock ends at the padding.
         assert!(shown[6].1 < 392.0 && shown[7].1 > 592.0);
@@ -1131,7 +1135,7 @@ mod example_configs {
             app.platform_event(PlatformEvent::VolumeChanged);
             app.pump(0.0);
             let names: Vec<String> = texts(&app).into_iter().map(|t| t.0).collect();
-            names[9..names.len() - 2].join(" ")
+            names[8..names.len() - 2].join(" ")
         };
         assert_eq!(shown(Some(0.25), false), "🔊 25%");
         assert_eq!(shown(Some(0.25), true), "🔇 25%");

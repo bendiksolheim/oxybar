@@ -3,8 +3,8 @@
 //! `oxybar-macos` implements [`Platform`]; tests use a fake. Everything crossing this
 //! boundary is plain data, so the platform side needs no logic of its own.
 
-use crate::geometry::Rect;
-use crate::style::Font;
+use crate::geometry::{Point, Rect};
+use crate::style::{Cap, Font};
 use crate::tree::Id;
 use crate::value::Color;
 
@@ -73,8 +73,11 @@ pub struct TextMetrics {
 pub enum DrawOp {
     /// A rounded rectangle, filled and/or stroked.
     Rect { rect: Rect, radius: f64, fill: Color, border: Color, border_width: f64 },
+    /// A stroke of `width` along a part of a circle, clockwise. The angles are in radians from the
+    /// right, and `end` is after `start` by at most a whole turn.
+    Arc { center: Point, radius: f64, start: f64, end: f64, width: f64, color: Color, cap: Cap },
     /// A single line of text. `origin` is the start of the baseline; drawing is clipped to `clip`.
-    Text { origin: crate::geometry::Point, clip: Rect, text: String, font: Font, color: Color },
+    Text { origin: Point, clip: Rect, text: String, font: Font, color: Color },
 }
 
 #[derive(Debug, Clone, PartialEq)]
